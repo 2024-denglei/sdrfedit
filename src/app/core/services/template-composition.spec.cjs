@@ -1259,3 +1259,55 @@ test('new label kits apply through AI cards and export every channel with its sa
     assert.equal(JSON.stringify(wizard.getState()),before);
   }
 });
+
+test('upstream sample-name mirrors pass the combined sample step and export each source name', () => {
+  setup();
+  const state = createEmptyWizardState();
+  const column = 'characteristics[sample name]';
+  state.sampleCount = 2;
+  state.samples = [1, 2].map(index => ({...state.samples[0], index, sourceName: `patient_${index}`}));
+  state.msRuns = [1, 2].map(index => ({id: `run_${index}`, name: `Run ${index}`,
+    channels: [{label: 'label free sample', role: 'sample', sampleIndex: index}]}));
+  state.dataFiles = [1, 2].map(index => ({fileName: `patient_${index}.raw`, runId: `run_${index}`}));
+  state.factorDecision = 'none'; state.noFactorReason = 'Descriptive sample inventory';
+  state.templateSnapshotId = snapshotId;
+  state.leafTemplateRefs = [{name: 'new-sample', version: '1.0.0'}];
+  state.effectiveColumns = [{name: 'source name', requirement: 'required'}, {name: column, requirement: 'required'}];
+  state.characteristicColumns = [state.effectiveColumns[1]];
+  const wizard = new WizardStateService();
+  wizard.hydrate(state);
+  wizard.goToStep(1);
+  assert.equal(sampleCompletionErrors(wizard.getState()).length, 0);
+  assert.equal(wizard.canProceed(), true);
+  const table = new WizardGeneratorService().generate(wizard.getStateForGeneration());
+  const source = table.columns.find(c => c.name === 'source name');
+  const mirror = table.columns.find(c => c.name === column);
+  const values = c => [1, 2].map(row => c.modifiers.find(m => m.samples.split(',').includes(String(row)))?.value || c.value);
+  assert.deepEqual(values(source), ['patient_1', 'patient_2']);
+  assert.deepEqual(values(mirror), values(source));
+});
+
+test('inline age and sex edits survive candidate synchronization without changing other samples', () => {
+  setup();
+  const state = createEmptyWizardState();
+  state.sampleCount = 2;
+  state.samples = [1, 2].map(index => ({...state.samples[0], index, sourceName: `patient_${index}`}));
+  state.factorDecision = 'none'; state.noFactorReason = 'Descriptive sample inventory';
+  state.effectiveColumns = ['age', 'sex'].map(name => ({name: `characteristics[${name}]`, requirement: 'required'}));
+  state.characteristicColumns = state.effectiveColumns;
+  const wizard = new WizardStateService(); wizard.hydrate(state);
+  wizard.addCharacteristicChoice('characteristics[age]', '45Y');
+  wizard.addCharacteristicChoice('characteristics[sex]', 'male');
+  wizard.setSampleCharacteristicValue(1, 'characteristics[age]', '50Y');
+  wizard.setSampleCharacteristicValue(1, 'characteristics[sex]', 'female');
+  const result = wizard.getStateForGeneration();
+  assert.equal(result.samples[0].characteristicValues['characteristics[age]'], '45Y');
+  assert.equal(result.samples[0].characteristicValues['characteristics[sex]'], 'male');
+  assert.equal(result.samples[1].characteristicValues['characteristics[age]'], '50Y');
+  assert.equal(result.samples[1].characteristicValues['characteristics[sex]'], 'female');
+  assert.equal(sampleCompletionErrors(result).length, 0);
+  wizard.setSampleCharacteristicValue(1, 'characteristics[age]', '');
+  wizard.syncCharacteristicAssignments();
+  assert.equal(wizard.samples()[1].characteristicValues['characteristics[age]'], '');
+  assert.ok(sampleCompletionErrors(wizard.getState()).some(error => error.includes('fill age')));
+});

@@ -803,10 +803,12 @@ const BUFFER_ROWS = 10;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-      color: white;
+      /* PRIDE's own chrome is light gray with dark text, not a solid/gradient
+         teal fill -- teal is reserved for buttons and small accents. */
+      background: #f5f7f8;
+      color: #17233d;
       padding: 16px 24px;
-      border-bottom: 3px solid #5a67d8;
+      border-bottom: 1px solid #e3e6ea;
       flex-shrink: 0;
       transition: all 0.3s ease;
     }
@@ -836,7 +838,7 @@ const BUFFER_ROWS = 10;
     .banner-subtitle {
       margin: 4px 0 0 0;
       font-size: 13px;
-      opacity: 0.9;
+      color: #808695;
     }
 
     .banner-nav {
@@ -845,25 +847,25 @@ const BUFFER_ROWS = 10;
     }
 
     .nav-link {
-      color: white;
+      color: #17233d;
       text-decoration: none;
       font-size: 13px;
       font-weight: 500;
       padding: 6px 12px;
       border-radius: 4px;
-      background: rgba(255, 255, 255, 0.15);
+      background: rgba(91, 192, 190, 0.14);
       transition: all 0.2s;
     }
 
     .nav-link:hover {
-      background: rgba(255, 255, 255, 0.25);
+      background: rgba(91, 192, 190, 0.24);
       transform: translateY(-1px);
     }
 
     .banner-toggle {
-      background: rgba(255, 255, 255, 0.2);
+      background: rgba(0, 0, 0, 0.05);
       border: none;
-      color: white;
+      color: #495057;
       padding: 4px 12px;
       border-radius: 4px;
       cursor: pointer;
@@ -873,15 +875,17 @@ const BUFFER_ROWS = 10;
     }
 
     .banner-toggle:hover {
-      background: rgba(255, 255, 255, 0.3);
+      background: rgba(0, 0, 0, 0.09);
     }
 
     /* Landing Page Styles */
     .landing-page {
       flex: 1;
       overflow-y: auto;
-      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-      color: white;
+      /* PRIDE's own pages are white/light-gray chrome, not a gradient hero
+         -- teal is reserved for buttons and small accents. */
+      background: #f5f7f8;
+      color: #17233d;
       display: flex;
       flex-direction: column;
     }
@@ -895,13 +899,13 @@ const BUFFER_ROWS = 10;
       font-size: 48px;
       margin: 0 0 16px 0;
       font-weight: 700;
-      text-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+      color: #17233d;
     }
 
     .tagline {
       font-size: 18px;
       margin: 0;
-      opacity: 0.95;
+      color: #4b5563;
     }
 
     .landing-actions {
@@ -916,16 +920,16 @@ const BUFFER_ROWS = 10;
 
     .landing-actions .url-input {
       padding: 10px 14px;
-      border: 1px solid rgba(255, 255, 255, 0.5);
+      border: 1px solid #dcdee2;
       border-radius: 6px;
       font-size: 14px;
       min-width: 280px;
-      background: rgba(255, 255, 255, 0.15);
-      color: white;
+      background: white;
+      color: #17233d;
     }
 
     .landing-actions .url-input::placeholder {
-      color: rgba(255, 255, 255, 0.7);
+      color: #9aa0a8;
     }
 
     .btn-large {
@@ -958,7 +962,7 @@ const BUFFER_ROWS = 10;
     .info-section h2 {
       font-size: 22px;
       margin: 0 0 16px 0;
-      color: #667eea;
+      color: #5bc0be;
       font-weight: 600;
     }
 
@@ -1002,7 +1006,7 @@ const BUFFER_ROWS = 10;
     }
 
     .resource-link:hover {
-      border-color: #667eea;
+      border-color: #5bc0be;
       background: #f3f4f6;
       transform: translateX(4px);
     }
@@ -1579,7 +1583,7 @@ const BUFFER_ROWS = 10;
 
     /* New Validation Panel (Pyodide-based) */
     .validation-panel-container {
-      border-top: 2px solid #667eea;
+      border-top: 2px solid #5bc0be;
       background: #f8f9fa;
       max-height: 300px;
       display: flex;
@@ -1592,7 +1596,7 @@ const BUFFER_ROWS = 10;
       justify-content: space-between;
       align-items: center;
       padding: 10px 16px;
-      background: #667eea;
+      background: #5bc0be;
       color: white;
     }
 
@@ -1702,9 +1706,9 @@ const BUFFER_ROWS = 10;
     }
 
     .template-chip.selected {
-      background: #e0e7ff;
-      border-color: #667eea;
-      color: #4338ca;
+      background: #eafaf9;
+      border-color: #5bc0be;
+      color: #17233d;
     }
 
     .template-chip input {
@@ -1843,13 +1847,13 @@ const BUFFER_ROWS = 10;
       padding: 2px 6px;
       border-radius: 4px;
       font-size: 11px;
-      color: #667eea;
+      color: #5bc0be;
       cursor: pointer;
       font-family: monospace;
     }
 
     .cell-link:hover {
-      background: #e0e7ff;
+      background: #eafaf9;
       text-decoration: underline;
     }
 
@@ -1870,7 +1874,7 @@ const BUFFER_ROWS = 10;
     .btn-ai-assist {
       flex-shrink: 0;
       padding: 6px 12px;
-      background: #667eea;
+      background: #5bc0be;
       color: white;
       border: none;
       border-radius: 6px;
@@ -2016,9 +2020,9 @@ const BUFFER_ROWS = 10;
     }
 
     .btn-ai {
-      background: #667eea;
+      background: #5bc0be;
       color: white;
-      border-color: #667eea;
+      border-color: #5bc0be;
     }
 
     .btn-ai:hover {
@@ -2028,7 +2032,7 @@ const BUFFER_ROWS = 10;
     .btn-ai.btn-active {
       background: #5a67d8 !important;
       border-color: #5a67d8 !important;
-      box-shadow: 0 0 0 2px rgba(102, 126, 234, 0.3);
+      box-shadow: 0 0 0 2px rgba(91, 192, 190, 0.3);
     }
 
     .btn-ai.btn-disabled {
@@ -3690,11 +3694,21 @@ export class SdrfEditorComponent implements OnInit, OnChanges, AfterViewInit, On
   // ============ Row Management Methods ============
 
   /**
+   * Default value for a brand-new row's cell. Source/sample name columns are
+   * the row's identifier -- leaving them blank produced a row that looked
+   * added but was silently missing its name in the exported file.
+   */
+  private defaultValueForNewRow(columnName: string, rowNumber: number): string {
+    return this.getColumnTypeClass(columnName) === 'source' ? `sample_${rowNumber}` : '';
+  }
+
+  /**
    * Add a new row at the end of the table.
    */
   addRowAtEnd(): void {
     const t = this.table();
     if (!t) return;
+    const newRowNumber = t.sampleCount + 1;
 
     // Create new table with one more sample
     const newTable: SdrfTable = {
@@ -3709,8 +3723,8 @@ export class SdrfEditorComponent implements OnInit, OnChanges, AfterViewInit, On
             modifiers: [
               ...col.modifiers,
               {
-                samples: `${t.sampleCount + 1}`,
-                value: '',
+                samples: `${newRowNumber}`,
+                value: this.defaultValueForNewRow(col.name, newRowNumber),
               },
             ],
           };
@@ -3757,7 +3771,7 @@ export class SdrfEditorComponent implements OnInit, OnChanges, AfterViewInit, On
           modifiers: [
             {
               samples: `${position}`,
-              value: '',
+              value: this.defaultValueForNewRow(col.name, position),
             },
           ],
         };
@@ -3781,7 +3795,7 @@ export class SdrfEditorComponent implements OnInit, OnChanges, AfterViewInit, On
       // Add new row modifier
       newModifiers.push({
         samples: `${position}`,
-        value: '',
+        value: this.defaultValueForNewRow(col.name, position),
       });
 
       return { ...col, modifiers: newModifiers };

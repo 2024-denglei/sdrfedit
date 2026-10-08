@@ -51,6 +51,31 @@ from .action_args import normalize_action_args
 MAX_HISTORY_MESSAGES = 24
 PROPOSE_TOOL_NAME = "propose_wizard_actions"
 
+# A round can end with a ThinkingSplitter that never saw </think> for two very
+# different reasons: the model answered directly (short, legitimate), or it
+# was still mid-thought when cut off by the token cap. Text length alone can't
+# tell them apart -- some models (verified against the deployed Qwen3.6) never
+# emit a literal </think> at all and just narrate a long-but-complete answer,
+# which a length guess would misclassify as a cutoff. finish_reason from the
+# API is the authoritative signal: "length" means the server actually stopped
+# generation for hitting max_tokens, not that the model chose to stop.
+CUTOFF_FALLBACK_MESSAGE = (
+    "Sorry, that took too long to think through and got cut off. Could you try again?"
+)
+
+
+def _resolve_round_text(text: str, saw_close_tag: bool, finish_reason: str | None) -> str:
+    """Guard against dumping a runaway, unclosed <think> block on the user.
+
+    Only applies when </think> was never seen this round AND the API confirms
+    generation was actually cut off for length -- text that already streamed
+    after a genuine close tag is never touched here, however long it
+    legitimately is, and neither is a long-but-complete answer.
+    """
+    if not saw_close_tag and finish_reason == "length":
+        return CUTOFF_FALLBACK_MESSAGE
+    return text
+
 # The panel lets the user expand a tool result; beyond this it is unreadable
 # anyway and only costs bandwidth. Tool arguments are shown in full in the
 # expanded row (they are small); keep a safety cap for pathological dumps.
@@ -242,6 +267,7 @@ async def run_agent(request: ChatRequest) -> AsyncGenerator[AgentEvent, None]:
             round_text: list[str] = []
             calls: list[ToolCall] = []
             splitter = ThinkingSplitter()
+            round_finish_reason: str | None = None
             yield AgentEvent.status("Thinking…")
 
             # Refresh the instruction without adding synthetic user turns or extra
@@ -280,7 +306,9 @@ async def run_agent(request: ChatRequest) -> AsyncGenerator[AgentEvent, None]:
                     metric["usage"] = event.usage
                 elif event.type == "tool_calls":
                     calls = event.tool_calls
-            trailing = splitter.flush()
+                elif event.type == "done":
+                    round_finish_reason = event.finish_reason
+            trailing = _resolve_round_text(splitter.flush(), splitter.saw_close_tag, round_finish_reason)
             if trailing:
                 round_text.append(trailing)
                 yield AgentEvent.token(trailing)

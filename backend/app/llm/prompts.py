@@ -598,6 +598,14 @@ wait until the final answer to communicate all findings, and do not repeat earli
 updates in full. If more work is needed, include the next tool calls in the SAME
 response as the progress text; a progress update must not prematurely end the task.
 
+Match the length of your thinking to the question. A simple factual or spec
+lookup, a yes/no, or anything answerable without a tool call needs at most one
+or two short sentences of thinking, not a multi-paragraph deliberation. Reserve
+longer reasoning for turns that actually gather or cross-check evidence (tool
+calls, multi-field proposals). Thinking has a hard token budget shared with your
+answer — if you run long, you get cut off before you ever answer, so stop
+reasoning and write the answer as soon as you know it.
+
 {WIZARD_STEPS_DOC}
 
 {FACTOR_DESIGN_RULES}

@@ -214,7 +214,8 @@ export class WizardStateService {
       c =>
         c.requirement === 'required' &&
         !isWizardSkippedCharacteristic(c.name) &&
-        getSpecialtyCharacteristicKey(c.name) !== 'material type'
+        getSpecialtyCharacteristicKey(c.name) !== 'material type' &&
+        getSpecialtyCharacteristicKey(c.name) !== 'sample name'
     );
 
     const characteristicsOk = !!state.effectiveColumns?.length
@@ -755,11 +756,19 @@ export class WizardStateService {
       if (sampleIndex < 0 || sampleIndex >= samples.length) return s;
       const sample = { ...samples[sampleIndex] };
       const characteristicValues = { ...(sample.characteristicValues || {}) };
-      if (!value.trim()) delete characteristicValues[columnName];
-      else characteristicValues[columnName] = value.trim();
+      const key = getSpecialtyCharacteristicKey(columnName);
+      const inlineEditable = key === 'age' || key === 'sex';
+      const trimmed = value.trim();
+      // Inline age/sex editors can introduce values beyond the initial candidates.
+      // Register those values so validation and export synchronization retain them.
+      const characteristicChoices = inlineEditable && trimmed
+        ? addCharacteristicChoiceToMap(s.characteristicChoices || {}, columnName, { value: trimmed })
+        : s.characteristicChoices;
+      if (inlineEditable || trimmed) characteristicValues[columnName] = trimmed;
+      else delete characteristicValues[columnName];
       sample.characteristicValues = characteristicValues;
       samples[sampleIndex] = sample;
-      return { ...s, samples };
+      return { ...s, samples, characteristicChoices };
     });
   }
 

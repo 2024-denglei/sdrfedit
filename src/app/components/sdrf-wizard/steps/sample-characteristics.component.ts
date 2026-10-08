@@ -128,9 +128,9 @@ function suggestionToTerm(s: OntologySuggestion): OntologyTerm {
     </dialog>
 
     <ng-template #fieldTpl let-col let-required="required">
-      <section class="attribute-row" [attr.data-column]="col.name">
+      <section class="attribute-row" [attr.data-column]="col.name" [class.missing]="required && isMissingRequired(col)">
         <button type="button" class="attribute-summary" [attr.aria-expanded]="editingColumn() === col.name" (click)="openEditor(col.name)">
-          <strong>{{ columnTitle(col) }} @if (required) { <span class="req">*</span> }</strong>
+          <strong>{{ columnTitle(col) }} @if (required) { <span class="req">*</span> } @if (required && isMissingRequired(col)) { <span class="missing-tag">Needs a value</span> }</strong>
           <span class="attribute-value">{{ summaryValues(col.name) }}<small>{{ assignmentSummary(col.name) }}</small></span>
           <span class="edit-label">{{ editingColumn() === col.name ? 'Close' : choices(col.name).length ? 'Edit' : 'Set value' }}</span>
         </button>
@@ -282,7 +282,13 @@ function suggestionToTerm(s: OntologySuggestion): OntologyTerm {
     .badge.optional { background: #e0e7ff; color: #3730a3; }
     .count { color: #9ca3af; font-weight: 500; }
     .form-section { margin-bottom: 14px; padding: 12px; border: 1px solid #f3f4f6; border-radius: 10px; background: #fff; }
+    .attribute-row.missing { border-color: #fca5a5; background: #fef2f2; }
     .form-label { display: block; font-size: 13px; font-weight: 600; color: #111827; margin-bottom: 6px; }
+    .missing-tag {
+      display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 999px;
+      background: #fee2e2; color: #991b1b; font-size: 10px; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 0.03em; vertical-align: middle;
+    }
     .help-text { display: block; font-size: 12px; font-weight: 400; color: #6b7280; margin-top: 2px; }
     .req { color: #ef4444; }
     .autocomplete-container { position: relative; display: flex; gap: 8px; }
@@ -498,29 +504,48 @@ export class SampleCharacteristicsComponent implements OnInit, OnDestroy {
   readonly loading = signal(false);
   readonly loadError = signal<string | null>(null);
   readonly showRecommended = signal(false);
+  readonly showOptional = signal(false);
 
   readonly activeColumn = signal<string | null>(null);
-  readonly showOptional = signal(false);
-  readonly optionalColumns = computed(() =>
-    (this.state().characteristicColumns || []).filter(c =>
-      c.requirement === 'optional' && !isWizardSkippedCharacteristic(c.name)
-        && getSpecialtyCharacteristicKey(c.name) !== 'material type')
-  );
   readonly searchResults = signal<OntologyTerm[]>([]);
   private readonly searchMap = signal<Record<string, string>>({});
 
+  private isCandidateListColumn(c: WizardCharacteristicColumnMeta): boolean {
+    if (isWizardSkippedCharacteristic(c.name)) return false;
+    const key = getSpecialtyCharacteristicKey(c.name);
+    // Material type is derived from the template; sample name always mirrors
+    // Source Name (Step 3) -- neither is a user-picked candidate list.
+    return key !== 'material type' && key !== 'sample name';
+  }
+
   readonly requiredColumns = computed(() =>
     (this.state().characteristicColumns || []).filter(
-      c => c.requirement === 'required' && !isWizardSkippedCharacteristic(c.name)
-        && getSpecialtyCharacteristicKey(c.name) !== 'material type'
+      c => c.requirement === 'required' && this.isCandidateListColumn(c)
     )
   );
   readonly recommendedColumns = computed(() =>
     (this.state().characteristicColumns || []).filter(
-      c => c.requirement === 'recommended' && !isWizardSkippedCharacteristic(c.name)
-        && getSpecialtyCharacteristicKey(c.name) !== 'material type'
+      c => c.requirement === 'recommended' && this.isCandidateListColumn(c)
     )
   );
+  readonly optionalColumns = computed(() =>
+    (this.state().characteristicColumns || []).filter(
+      c => c.requirement === 'optional' && this.isCandidateListColumn(c)
+    )
+  );
+
+  /** Required columns still missing at least one candidate -- for the highlighted list. */
+  readonly missingRequiredColumns = computed(() =>
+    this.requiredColumns().filter(c => this.choices(c.name).length === 0)
+  );
+
+  isMissingRequired(col: WizardCharacteristicColumnMeta): boolean {
+    return this.choices(col.name).length === 0;
+  }
+
+  missingRequiredColumnNames(): string {
+    return this.missingRequiredColumns().map(c => this.columnTitle(c)).join(', ');
+  }
 
   ngOnInit(): void {
     this.wizardState.ensureDefaultFactors();

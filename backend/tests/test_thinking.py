@@ -85,3 +85,32 @@ def test_saw_close_tag_distinguishes_direct_answer_from_cutoff_mid_thought():
     closed.feed("reasoning</think>answer")
     closed.flush()
     assert closed.saw_close_tag is True
+
+
+async def test_agent_distinguishes_long_complete_answers_from_actual_cutoffs(monkeypatch):
+    from app.llm import agent
+    from app.llm.client import StreamEvent
+    from app.schemas import ChatRequest
+    from app.session import SessionStore
+
+    finish_reason = 'stop'
+    answer = 'A complete explanation. ' * 100
+
+    class Client:
+        def __init__(self, settings):
+            pass
+
+        async def stream(self, messages, tools):
+            yield StreamEvent(type='token', text=answer)
+            yield StreamEvent(type='done', finish_reason=finish_reason)
+
+    monkeypatch.setattr(agent, 'LlmClient', Client)
+    monkeypatch.setattr(agent, 'get_session_store', lambda: SessionStore())
+    request = ChatRequest(sessionId='merge-cutoff-test', focusStep='review',
+                          messages=[{'role': 'user', 'content': 'Explain the result'}])
+    events = [event async for event in agent.run_agent(request)]
+    assert events[-1]['result']['content'] == answer.strip()
+    finish_reason = 'length'
+    events = [event async for event in agent.run_agent(request)]
+    assert events[-1]['result']['content'] == agent.CUTOFF_FALLBACK_MESSAGE
+    assert answer not in ''.join(e['text'] for e in events if e['type'] == 'token')

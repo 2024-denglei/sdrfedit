@@ -174,7 +174,8 @@ export type SpecialtyCharacteristicKey =
   | 'cell line'
   | 'strain/breed'
   | 'developmental stage'
-  | 'material type';
+  | 'material type'
+  | 'sample name';
 
 /** Lightweight column meta stored on wizard state for Step2/3/generator. */
 export interface WizardCharacteristicColumnMeta {
@@ -214,14 +215,24 @@ export function getSpecialtyCharacteristicKey(
     'strain/breed',
     'developmental stage',
     'material type',
+    'sample name',
   ];
   return (known.find(k => k === inner) as SpecialtyCharacteristicKey) || null;
+}
+
+/**
+ * "characteristics[sample name]" (metaproteomics/metagenomics templates) is not
+ * a candidate list like other characteristics -- per the SDRF spec it always
+ * mirrors the sample's own Source Name, so it's never edited via choices.
+ */
+export function isSampleNameMirrorColumn(columnName: string): boolean {
+  return getSpecialtyCharacteristicKey(columnName) === 'sample name';
 }
 
 /** Columns suitable for per-sample override on Step3 (organism stays global). */
 export function isPerSampleOverrideCharacteristic(columnName: string): boolean {
   const key = getSpecialtyCharacteristicKey(columnName);
-  if (key === 'organism' || key === 'material type') return false;
+  if (key === 'organism' || key === 'material type' || key === 'sample name') return false;
   if (isWizardSkippedCharacteristic(columnName)) return false;
   return isCharacteristicsColumn(columnName);
 }
@@ -443,6 +454,7 @@ export function shouldShowOnSampleValuesStep(
   if (!isCharacteristicsColumn(columnName)) return false;
   const key = getSpecialtyCharacteristicKey(columnName);
   if (key === 'material type') return false;
+  if (key === 'sample name') return true;
   if (key === 'organism') return choiceCount > 1;
   return choiceCount >= 1;
 }
@@ -1911,7 +1923,8 @@ export function sampleCompletionErrors(state: WizardState, includeDefinitions = 
   }
   if (!state.samples.length) errors.push('Add at least one biological sample.');
   const required = state.characteristicColumns.filter(c => c.requirement === 'required'
-    && !isWizardSkippedCharacteristic(c.name) && getSpecialtyCharacteristicKey(c.name) !== 'material type');
+    && !isWizardSkippedCharacteristic(c.name) && getSpecialtyCharacteristicKey(c.name) !== 'material type'
+    && !isSampleNameMirrorColumn(c.name));
   for (const column of state.characteristicColumns) {
     for (const choice of state.characteristicChoices[column.name] || []) {
       const error = characteristicValueError(state, column.name, choice.value);
