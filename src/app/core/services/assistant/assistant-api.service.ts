@@ -7,102 +7,14 @@
 
 import { Injectable, signal } from '@angular/core';
 
-import { environment } from '../../../../environments/environment';
+import { assistantUrlCandidates, hasDeploymentUrl, resolveAssistantBaseUrl, RUNTIME_OVERRIDE_KEY } from './assistant-url';
+export { assistantUrlCandidates, resolveAssistantBaseUrl } from './assistant-url';
 import {
   AssistantChatRequest,
   AssistantHealth,
   AssistantStreamEvent,
   AssistantUploadResult,
 } from '../../models/assistant';
-
-const RUNTIME_OVERRIDE_KEY = 'sdrf_assistant_url';
-
-/**
- * Extra backend bases to try when the page is opened via IP or domain.
- * Despite the name, a full base URL (including a sub-path) works too -- the
- * hh-11 deployment serves the backend under a path, not at its origin root,
- * so location.origin alone (tried first, in assistantUrlCandidates) can't
- * find it.
- */
-const HOSTED_ASSISTANT_ORIGINS = [
-  'http://47.93.36.196',
-  'http://www.sdrf.site',
-  'https://www.sdrf.site',
-  'https://www.ebi.ac.uk/pride/services/sdrf-assistant',
-];
-
-function normalizeOrigin(url: string): string {
-  return url.trim().replace(/\/$/, '');
-}
-
-function asOriginList(value: unknown): string[] {
-  if (typeof value === 'string' && value.trim()) {
-    return value.split(',').map(normalizeOrigin).filter(Boolean);
-  }
-  if (Array.isArray(value)) {
-    return value
-      .filter((item): item is string => typeof item === 'string')
-      .map(normalizeOrigin)
-      .filter(Boolean);
-  }
-  return [];
-}
-
-/**
- * HTTPS pages may only call HTTP backends on loopback (the official editor +
- * local uvicorn pattern). Other http:// origins are mixed content and must be
- * skipped or the browser blocks them.
- */
-function isUsableAssistantOrigin(url: string): boolean {
-  if (typeof location === 'undefined' || location.protocol !== 'https:') return true;
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol === 'https:') return true;
-    return parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Candidate backend origins, in preference order.
- * Same-origin (IP or domain) is tried first so one deployment works both ways.
- */
-export function assistantUrlCandidates(): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  const add = (url: string) => {
-    const origin = normalizeOrigin(url);
-    if (!origin || seen.has(origin) || !isUsableAssistantOrigin(origin)) return;
-    seen.add(origin);
-    out.push(origin);
-  };
-
-  const global = globalThis as Record<string, unknown>;
-  for (const url of asOriginList(global['__SDRF_ASSISTANT_URLS__'])) add(url);
-  for (const url of asOriginList(global['__SDRF_ASSISTANT_URL__'])) add(url);
-
-  try {
-    const stored = localStorage.getItem(RUNTIME_OVERRIDE_KEY);
-    if (stored) add(stored);
-  } catch {
-    // Storage can be blocked in embedded iframes; fall through.
-  }
-
-  if (typeof location !== 'undefined' && location.origin) add(location.origin);
-
-  for (const url of HOSTED_ASSISTANT_ORIGINS) add(url);
-  add(environment.assistantBaseUrl || '');
-  return out;
-}
-
-/**
- * Resolve the backend origin. CDN-embedded deployments cannot rebuild, so a
- * runtime override wins over the compiled default.
- */
-export function resolveAssistantBaseUrl(): string {
-  return assistantUrlCandidates()[0] || '';
-}
 
 @Injectable({ providedIn: 'root' })
 export class AssistantApiService {
@@ -125,13 +37,16 @@ export class AssistantApiService {
     return this.resolvedBaseUrl || resolveAssistantBaseUrl();
   }
 
+  readonly deploymentConfigured = hasDeploymentUrl();
+
   setBaseUrl(url: string): void {
-    this.resolvedBaseUrl = url.trim().replace(/\/$/, '');
+    if (this.deploymentConfigured) return;
+    this.resolvedBaseUrl = '';
     try {
       if (url.trim()) localStorage.setItem(RUNTIME_OVERRIDE_KEY, url.trim());
       else localStorage.removeItem(RUNTIME_OVERRIDE_KEY);
     } catch {
-      // Ignore storage failures; the compiled default still applies.
+      // Ignore storage failures; the same-origin default still applies.
     }
   }
 
@@ -157,7 +72,7 @@ export class AssistantApiService {
         this._checked.set(true);
         return health;
       } catch {
-        // Try the next origin (current page, IP, then domain).
+        // Try only the next explicitly configured backend.
       } finally {
         clearTimeout(timer);
       }

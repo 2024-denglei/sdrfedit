@@ -16,7 +16,7 @@ from app.session import SessionStore
     ('ready', 1), ('noop', 1), ('manual', 2), ('blocked', 2),
     ('rejected', 2), ('mixed', 2), ('missing_report', 2),
 ])
-async def test_terminal_proposal_conditions(monkeypatch, case, expected_rounds):
+async def test_terminal_proposal_conditions(monkeypatch, case, expected_rounds, protocol_yaml_snapshot):
     count = 0
     dispatch = AsyncMock(return_value='{"documents": []}')
     class Client:
@@ -42,7 +42,7 @@ async def test_terminal_proposal_conditions(monkeypatch, case, expected_rounds):
     monkeypatch.setattr(agent.registry, 'dispatch', dispatch)
     events = [e async for e in agent.run_agent(ChatRequest(
         sessionId='efficiency', executionMode='manual' if case == 'manual' else 'auto',
-        focusStep='protocol', messages=[]))]
+        focusStep='protocol', messages=[], wizardState=protocol_yaml_snapshot))]
     result = events[-1]['result']
     assert count == expected_rounds
     assert result['trace']['llmRounds'] == count

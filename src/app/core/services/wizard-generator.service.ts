@@ -6,9 +6,9 @@ import { PROTOCOL_COLUMNS, protocolChoiceForFile, protocolOutputValue } from '..
  */
 
 import { templateFieldValue } from '../utils/template-fields';
-import { normalizeMassTolerance } from '../utils/mass-tolerance';
+import { dataFileName, dataFileUri } from '../utils/data-file-reference';
 
-import { Injectable, inject } from '@angular/core';
+import { Injectable } from '@angular/core';
 import {
   WizardState,
   canonicalLabel,
@@ -18,7 +18,7 @@ import {
   factorCandidates,
   resolveFactorValue,
   resolveRunFactorValue,
-  DynamicColumnDefault,
+  templateFieldError,
   WizardExpansionRow,
   WizardSampleEntry,
   SDRF_SPEC_VERSION,
@@ -37,11 +37,9 @@ import {
 } from '../models/wizard';
 import { SdrfTable, createEmptyTable } from '../models/sdrf-table';
 import { SdrfColumn, ColumnType, Modifier } from '../models/sdrf-column';
-import { TemplateService } from './template.service';
 
 @Injectable({ providedIn: 'root' })
 export class WizardGeneratorService {
-  private readonly templateService = inject(TemplateService);
   private expansionRows: WizardExpansionRow[] = [];
 
   /**
@@ -61,119 +59,32 @@ export class WizardGeneratorService {
       c => !isWizardSkippedCharacteristic(c.name)
     );
 
-    const emitted = new Set<string>();
-
-    const emitSpecialty = (name: string, col: SdrfColumn) => {
-      if (emitted.has(name.toLowerCase())) return;
-      table.columns.push(col);
-      emitted.add(name.toLowerCase());
-    };
-
-    // Always emit core organism/disease/part when present in meta or as legacy fallback
-    const hasMeta = charCols.length > 0;
-    const shouldEmit = (columnName: string, requirement: string): boolean => {
-      if (!hasMeta) {
-        return ['characteristics[organism]', 'characteristics[disease]', 'characteristics[organism part]', 'characteristics[material type]'].includes(columnName);
+    const names = new Set<string>();
+    if (!charCols.length) {
+      for (const key of ['organism', 'disease', 'organism part']) names.add(`characteristics[${key}]`);
+      if (isHumanTemplate(sampleTemplate)) {
+        names.add('characteristics[sex]');
+        names.add('characteristics[age]');
       }
-      const meta = charCols.find(c => c.name.toLowerCase() === columnName.toLowerCase());
-      if (!meta) return false;
-      if (meta.requirement === 'required') return true;
-      // recommended: only if has default or sample override
-      return this.hasCharacteristicOutputValue(state, columnName);
-    };
-
-    if (shouldEmit('characteristics[organism]', 'required') || !hasMeta) {
-      emitSpecialty('characteristics[organism]', this.createOrganismColumn(state, columnPosition++));
+      if (hasCellLinesExperiment(state) || isCellLineTemplate(sampleTemplate)) names.add('characteristics[cell line]');
     }
-    if (shouldEmit('characteristics[disease]', 'required') || !hasMeta) {
-      emitSpecialty('characteristics[disease]', this.createDiseaseColumn(state, columnPosition++));
-    }
-    if (shouldEmit('characteristics[organism part]', 'required') || !hasMeta) {
-      emitSpecialty('characteristics[organism part]', this.createOrganismPartColumn(state, columnPosition++));
-    }
-
-    // material type: always for generated tables (structural)
-    emitSpecialty(
-      'characteristics[material type]',
-      this.createMaterialTypeColumn(sampleTemplate, experiments, columnPosition++)
-    );
-
-    if (
-      charCols.some(c => c.name.toLowerCase() === 'characteristics[sex]') &&
-      (shouldEmit('characteristics[sex]', 'required') ||
-        this.hasCharacteristicOutputValue(state, 'characteristics[sex]'))
-    ) {
-      emitSpecialty('characteristics[sex]', this.createSexColumn(state, columnPosition++));
-    } else if (!hasMeta && isHumanTemplate(sampleTemplate)) {
-      emitSpecialty('characteristics[sex]', this.createSexColumn(state, columnPosition++));
-    }
-
-    if (
-      charCols.some(c => c.name.toLowerCase() === 'characteristics[age]') &&
-      (shouldEmit('characteristics[age]', 'required') ||
-        this.hasCharacteristicOutputValue(state, 'characteristics[age]'))
-    ) {
-      emitSpecialty('characteristics[age]', this.createAgeColumn(state, columnPosition++));
-    } else if (!hasMeta && isHumanTemplate(sampleTemplate)) {
-      emitSpecialty('characteristics[age]', this.createAgeColumn(state, columnPosition++));
-    }
-
-    if (
-      charCols.some(c => c.name.toLowerCase() === 'characteristics[cell line]') &&
-      (shouldEmit('characteristics[cell line]', 'required') ||
-        this.hasCharacteristicOutputValue(state, 'characteristics[cell line]'))
-    ) {
-      emitSpecialty('characteristics[cell line]', this.createCellLineColumn(state, columnPosition++));
-    } else if (
-      !hasMeta &&
-      (hasCellLinesExperiment(state) || isCellLineTemplate(sampleTemplate))
-    ) {
-      emitSpecialty('characteristics[cell line]', this.createCellLineColumn(state, columnPosition++));
-    }
-
-    if (
-      shouldEmit('characteristics[strain/breed]', 'required') ||
-      this.hasCharacteristicOutputValue(state, 'characteristics[strain/breed]')
-    ) {
-      emitSpecialty('characteristics[strain/breed]', this.createStrainBreedColumn(state, columnPosition++));
-    }
-    if (
-      shouldEmit('characteristics[developmental stage]', 'required') ||
-      this.hasCharacteristicOutputValue(state, 'characteristics[developmental stage]')
-    ) {
-      emitSpecialty(
-        'characteristics[developmental stage]',
-        this.createDevelopmentalStageColumn(state, columnPosition++)
-      );
-    }
-
-    // Remaining characteristics from meta / dynamic defaults
+    names.add('characteristics[material type]');
     for (const meta of charCols) {
-      const lower = meta.name.toLowerCase();
-      if (emitted.has(lower)) continue;
-      if (meta.requirement !== 'required' && !this.hasCharacteristicOutputValue(state, meta.name)) {
-        continue;
-      }
-      table.columns.push(this.createDynamicCharacteristicColumn(state, meta.name, columnPosition++));
-      emitted.add(lower);
+      if (meta.requirement === 'required' || this.hasCharacteristicOutputValue(state, meta.name)) names.add(meta.name);
     }
-
-    // Dynamic defaults not already emitted
-    for (const colDefault of state.dynamicColumnDefaults) {
-      if (!colDefault.columnName.toLowerCase().startsWith('characteristics[')) continue;
-      if (emitted.has(colDefault.columnName.toLowerCase())) continue;
-      if (isWizardSkippedCharacteristic(colDefault.columnName)) continue;
-      table.columns.push(this.createDynamicCharacteristicColumn(state, colDefault.columnName, columnPosition++));
-      emitted.add(colDefault.columnName.toLowerCase());
+    for (const name of ['characteristics[strain/breed]', 'characteristics[developmental stage]']) {
+      if (this.hasCharacteristicOutputValue(state, name)) names.add(name);
     }
-
-    // Linked factor sources must be emitted even when they are optional characteristics.
-    for (const factor of state.factors.filter(f => f.enabled && f.sourceCharacteristic)) {
-      const source = factor.sourceCharacteristic!;
-      if (!emitted.has(source.toLowerCase())) {
-        table.columns.push(this.createDynamicCharacteristicColumn(state, source, columnPosition++));
-        emitted.add(source.toLowerCase());
-      }
+    for (const { columnName } of state.dynamicColumnDefaults) {
+      if (columnName.startsWith('characteristics[') && !isWizardSkippedCharacteristic(columnName)) names.add(columnName);
+    }
+    for (const factor of state.factors) {
+      if (factor.enabled && factor.sourceCharacteristic) names.add(factor.sourceCharacteristic);
+    }
+    for (const name of names) {
+      table.columns.push(name === 'characteristics[material type]'
+        ? this.createMaterialTypeColumn(sampleTemplate, experiments, columnPosition++)
+        : this.createCharacteristicColumn(state, name, columnPosition++));
     }
 
     // Biological replicate
@@ -201,7 +112,7 @@ export class WizardGeneratorService {
       if (!tolerance?.trim()) continue;
       table.columns.push({
         name: `comment[${name}]`, type: 'comment',
-        value: normalizeMassTolerance(tolerance), modifiers: [],
+        value: tolerance.trim(), modifiers: [],
         columnPosition: columnPosition++, isRequired: false,
       });
     }
@@ -228,16 +139,10 @@ export class WizardGeneratorService {
 
     if (state.templateSnapshotId) this.applyEffectiveSchema(table, state);
     this.applyProtocolAssignments(table, state);
+    this.applyFileLocations(table);
     const accession = state.projectAccession?.match(/^PXD\d+$/i)?.[0]?.toUpperCase();
     if (accession) table.metadata = { ...table.metadata, filename: `${accession}.sdrf.tsv` };
     return table;
-  }
-
-  /**
-   * Calculate total row count based on samples, fractions, and replicates.
-   */
-  private calculateRowCount(state: WizardState): number {
-    return Math.max(1, buildWizardExpansionRows(state).length);
   }
 
   private findSample(state: WizardState, sampleIndex?: number): WizardSampleEntry | undefined {
@@ -280,74 +185,54 @@ export class WizardGeneratorService {
     };
   }
 
-  private createOrganismColumn(state: WizardState, position: number): SdrfColumn {
-    const value = state.organism
-      ? state.organism.label.toLowerCase()
-      : 'not available';
-    const { modifiers } = this.modsFromRows(row => {
-      const sample = this.findSample(state, row.sampleIndex);
-      const sampleOrg = sample?.organism
-        ? typeof sample.organism === 'string'
-          ? sample.organism
-          : sample.organism.label.toLowerCase()
-        : '';
-      return sampleOrg || value;
-    }, value);
-
-    return {
-      name: 'characteristics[organism]',
-      type: 'characteristics',
-      value,
-      modifiers,
-      columnPosition: position,
-      isRequired: true,
-      ontologyType: 'ncbitaxon',
-    };
-  }
-
-  private createDiseaseColumn(state: WizardState, position: number): SdrfColumn {
-    const defaultValue = this.termOrStringValue(state.disease);
-    const { modifiers } = this.modsFromRows(row => {
-      const sample = this.findSample(state, row.sampleIndex);
-      if (sample?.disease) {
-        return typeof sample.disease === 'string'
-          ? sample.disease
-          : sample.disease.label.toLowerCase();
+  /** Per-sample assignments take precedence over legacy drafts and shared defaults. */
+  private createCharacteristicColumn(state: WizardState, name: string, position: number): SdrfColumn {
+    const definition = state.effectiveColumns?.find(c => c.name === name);
+    const choices = state.characteristicChoices[name];
+    const samples = new Map(state.samples.map(sample => [sample.index, sample]));
+    const unknown = 'not available';
+    const key = getSpecialtyCharacteristicKey(name);
+    const legacyValue = (sample?: WizardSampleEntry): string => {
+      switch (key) {
+        case 'organism': return this.termOrStringValue(sample?.organism || state.organism);
+        case 'disease': return this.termOrStringValue(sample?.disease || state.disease);
+        case 'organism part': return this.termOrStringValue(sample?.organismPart || state.organismPart);
+        case 'age': return sample?.age || state.defaultAge;
+        case 'sex': return sample?.sex || state.defaultSex || '';
+        case 'cell line': return sample?.cellLine || state.defaultCellLine || 'not applicable';
+        case 'strain/breed': return state.strainBreed;
+        case 'developmental stage': return state.developmentalStage;
+        default: return '';
       }
-      return defaultValue;
-    }, defaultValue);
-
-    return {
-      name: 'characteristics[disease]',
-      type: 'characteristics',
-      value: defaultValue,
-      modifiers,
-      columnPosition: position,
-      isRequired: true,
-      ontologyType: 'mondo',
     };
-  }
-
-  private createOrganismPartColumn(state: WizardState, position: number): SdrfColumn {
-    const value = this.termOrStringValue(state.organismPart);
-    const { modifiers } = this.modsFromRows(row => {
-      const sample = this.findSample(state, row.sampleIndex);
-      const samplePart = sample?.organismPart
-        ? typeof sample.organismPart === 'string'
-          ? sample.organismPart
-          : sample.organismPart.label.toLowerCase()
-        : '';
-      return samplePart || value;
-    }, value);
-
+    const shared = choices?.length === 1 ? choices[0].value : undefined;
+    const fallback = choices ? shared || unknown :
+      state.dynamicColumnDefaults.find(d => d.columnName === name)?.value.trim() ||
+      legacyValue() || definition?.default || unknown;
+    const valueFor = (index?: number): string => {
+      const sample = index == null ? undefined : samples.get(index);
+      const assigned = sample?.characteristicValues?.[name];
+      if (assigned !== undefined) return assigned.trim() || unknown;
+      if (choices) return shared || unknown;
+      return sample?.customCharacteristics?.[name]?.trim() || legacyValue(sample) || fallback;
+    };
+    const pooled = definition && !templateFieldError(definition, 'pooled') ? 'pooled' : unknown;
+    const values = this.modsFromRows(row => {
+      if (isSampleNameMirrorColumn(name)) return row.sourceName;
+      if (row.role !== 'pooled') return valueFor(row.sampleIndex);
+      const members = row.pooledSampleIndices || [];
+      if (!members.length || members.some(i => !samples.has(i))) return unknown;
+      const memberValues = members.map(valueFor);
+      if (memberValues.every(value => value === memberValues[0])) return memberValues[0];
+      return memberValues.includes(unknown) ? unknown : pooled;
+    });
     return {
-      name: 'characteristics[organism part]',
-      type: 'characteristics',
-      value,
-      modifiers,
-      columnPosition: position,
-      isRequired: true,
-      ontologyType: 'uberon',
+      name, type: 'characteristics', columnPosition: position,
+      value: values.value || fallback, modifiers: values.modifiers,
+      isRequired: definition?.requirement === 'required' || ['organism', 'disease', 'organism part'].includes(key || ''),
+      ...(key === 'organism' ? { ontologyType: 'ncbitaxon' as const } :
+        key === 'disease' ? { ontologyType: 'mondo' as const } :
+        key === 'organism part' ? { ontologyType: 'uberon' as const } : {}),
     };
   }
 
@@ -363,74 +248,6 @@ export class WizardGeneratorService {
       modifiers: [],
       columnPosition: position,
       isRequired: true,
-    };
-  }
-
-  private createSexColumn(state: WizardState, position: number): SdrfColumn {
-    const defaultValue = state.defaultSex || 'not available';
-    const { modifiers } = this.modsFromRows(row => {
-      const sample = this.findSample(state, row.sampleIndex);
-      return sample?.sex || defaultValue;
-    }, defaultValue);
-
-    return {
-      name: 'characteristics[sex]',
-      type: 'characteristics',
-      value: defaultValue,
-      modifiers,
-      columnPosition: position,
-    };
-  }
-
-  private createAgeColumn(state: WizardState, position: number): SdrfColumn {
-    const defaultValue = state.defaultAge || 'not available';
-    const { modifiers } = this.modsFromRows(row => {
-      const sample = this.findSample(state, row.sampleIndex);
-      return sample?.age || defaultValue;
-    }, defaultValue);
-
-    return {
-      name: 'characteristics[age]',
-      type: 'characteristics',
-      value: defaultValue,
-      modifiers,
-      columnPosition: position,
-    };
-  }
-
-  private createCellLineColumn(state: WizardState, position: number): SdrfColumn {
-    const defaultValue = state.defaultCellLine || 'not applicable';
-    const { modifiers } = this.modsFromRows(row => {
-      const sample = this.findSample(state, row.sampleIndex);
-      return sample?.cellLine || defaultValue;
-    }, defaultValue);
-
-    return {
-      name: 'characteristics[cell line]',
-      type: 'characteristics',
-      value: defaultValue,
-      modifiers,
-      columnPosition: position,
-    };
-  }
-
-  private createStrainBreedColumn(state: WizardState, position: number): SdrfColumn {
-    return {
-      name: 'characteristics[strain/breed]',
-      type: 'characteristics',
-      value: state.strainBreed || 'not available',
-      modifiers: [],
-      columnPosition: position,
-    };
-  }
-
-  private createDevelopmentalStageColumn(state: WizardState, position: number): SdrfColumn {
-    return {
-      name: 'characteristics[developmental stage]',
-      type: 'characteristics',
-      value: state.developmentalStage || 'not available',
-      modifiers: [],
-      columnPosition: position,
     };
   }
 
@@ -587,7 +404,7 @@ export class WizardGeneratorService {
   }
 
   private createDataFileColumn(state: WizardState, position: number): SdrfColumn {
-    const { value, modifiers } = this.modsFromRows(r => r.downloadUrl || r.fileName);
+    const { value, modifiers } = this.modsFromRows(r => dataFileName(r.fileName));
     return {
       name: 'comment[data file]',
       type: 'comment',
@@ -596,6 +413,29 @@ export class WizardGeneratorService {
       columnPosition: position,
       isRequired: true,
     };
+  }
+
+  /** File names and locations are per-file metadata, never shared protocol defaults. */
+  private applyFileLocations(table: SdrfTable): void {
+    const dataColumn = table.columns.find(column => column.name === 'comment[data file]');
+    if (dataColumn) Object.assign(dataColumn, this.modsFromRows(row => dataFileName(row.fileName)));
+
+    const uriIndex = table.columns.findIndex(column => column.name === 'comment[file uri]');
+    if (uriIndex >= 0 || this.expansionRows.some(row => !!dataFileUri(row))) {
+      const column: SdrfColumn = {
+        name: 'comment[file uri]', type: 'comment',
+        ...this.modsFromRows(row => dataFileUri(row) || 'not available'),
+        columnPosition: 0, isRequired: uriIndex >= 0 && !!table.columns[uriIndex].isRequired,
+      };
+      if (uriIndex >= 0) table.columns[uriIndex] = column;
+      else {
+        // Preserve known repository locations even when a template omits this optional column.
+        const dataIndex = table.columns.findIndex(c => c.name === 'comment[data file]');
+        const factorIndex = table.columns.findIndex(c => c.type === 'factor_value');
+        table.columns.splice(dataIndex >= 0 ? dataIndex + 1 : factorIndex >= 0 ? factorIndex : table.columns.length, 0, column);
+      }
+    }
+    table.columns.forEach((column, index) => { column.columnPosition = index; });
   }
 
   private createSdrfVersionColumn(position: number): SdrfColumn {
@@ -632,7 +472,7 @@ export class WizardGeneratorService {
       if (definition.name === 'technology type') adapted = [];
       if (definition.name === 'comment[instrument]' && !state.instrument) adapted = [];
       if (definition.name === 'comment[cleavage agent details]' && !state.cleavageAgent) adapted = [];
-      if (explicit !== undefined || !adapted.length) {
+      if ((explicit !== undefined && !definition.name.startsWith('characteristics[')) || !adapted.length) {
         if (defaultValue || definition.requirement === 'required') {
           columns.push({ name: definition.name,
             type: definition.name.startsWith('characteristics[') ? 'characteristics' : definition.name === 'source name' ? 'source_name' : 'comment',
@@ -642,7 +482,7 @@ export class WizardGeneratorService {
       } else {
         for (const column of adapted) {
           columns.push({ ...column, isRequired: definition.requirement === 'required',
-            value: column.value === 'not available' && defaultValue ? defaultValue : column.value });
+            value: column.type !== 'characteristics' && column.value === 'not available' && defaultValue ? defaultValue : column.value });
         }
       }
     }
@@ -688,6 +528,13 @@ export class WizardGeneratorService {
     const defaultValue = candidates.length === 1 ? candidates[0] : 'not available';
     const modifiers = this.modsFromRows(row => {
       if (factor.scope === 'run') return resolveRunFactorValue(state.msRuns.find(run => run.id === row.runId), factor) || 'not available';
+      if (row.role === 'pooled') {
+        const values = (row.pooledSampleIndices || []).map(i => {
+          const member = this.findSample(state, i);
+          return member ? resolveFactorValue(state, member, factor) : '';
+        });
+        return values[0] && values.every(v => v === values[0]) ? values[0] : 'not available';
+      }
       const sample = this.findSample(state, row.sampleIndex);
       return sample ? resolveFactorValue(state, sample, factor) || 'not available' : 'not available';
     }, defaultValue).modifiers;
@@ -701,24 +548,8 @@ export class WizardGeneratorService {
     };
   }
 
-  private createDynamicColumn(colDefault: DynamicColumnDefault, position: number): SdrfColumn {
-    let type: ColumnType = 'comment';
-    if (colDefault.columnName.startsWith('characteristics[')) {
-      type = 'characteristics';
-    } else if (colDefault.columnName.startsWith('factor value[')) {
-      type = 'factor_value';
-    }
-
-    return {
-      name: colDefault.columnName,
-      type,
-      value: colDefault.value,
-      modifiers: [],
-      columnPosition: position,
-    };
-  }
-
   private hasCharacteristicOutputValue(state: WizardState, columnName: string): boolean {
+    if (state.samples.some(sample => !!sample.characteristicValues?.[columnName]?.trim())) return true;
     const key = getSpecialtyCharacteristicKey(columnName);
     switch (key) {
       case 'organism':
@@ -759,33 +590,5 @@ export class WizardGeneratorService {
         );
       }
     }
-  }
-
-  private createDynamicCharacteristicColumn(
-    state: WizardState,
-    columnName: string,
-    position: number
-  ): SdrfColumn {
-    const def = state.dynamicColumnDefaults.find(d => d.columnName === columnName);
-    const defaultValue = def?.value?.trim() || 'not available';
-    const mirrorsSourceName = isSampleNameMirrorColumn(columnName);
-    const { modifiers } = this.modsFromRows(row => {
-      const sample = this.findSample(state, row.sampleIndex);
-      // Per spec, characteristics[sample name] always equals this row's own
-      // Source Name -- never a shared candidate value copied onto every row.
-      if (mirrorsSourceName) return sample?.sourceName?.trim() || defaultValue;
-      const override = sample?.customCharacteristics?.[columnName]?.trim();
-      const fromChoices = sample?.characteristicValues?.[columnName]?.trim();
-      if (sample?.characteristicValues?.[columnName] === '') return 'not available';
-      return override || fromChoices || defaultValue;
-    }, defaultValue);
-
-    return {
-      name: columnName,
-      type: 'characteristics',
-      value: defaultValue,
-      modifiers,
-      columnPosition: position,
-    };
   }
 }

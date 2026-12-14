@@ -9,6 +9,10 @@ import {
 import type { CatalogSnapshot, CatalogResolution, TemplateRef } from '../models/template-catalog';
 import { isWizardSkippedCharacteristic } from '../models/wizard';
 
+export interface AttributeTerm { id: string; label: string; ontology?: string; iri?: string; }
+export interface AttributeCheck { status: 'valid' | 'invalid' | 'incomplete'; message?: string; term?: AttributeTerm; warnings?: string[]; }
+export interface TemplateValidationReport { issues: import('./pyodide-validator.service').ValidationError[]; complete: boolean; valid: boolean; pendingRules: string[]; }
+
 @Injectable({ providedIn: 'root' })
 export class TemplateService {
   private readonly _catalog = signal<CatalogSnapshot | null>(null);
@@ -142,8 +146,21 @@ export class TemplateService {
   }
 
   async validateTable(snapshotId: string, selectedTemplates: TemplateRef[], tsv: string): Promise<import('./pyodide-validator.service').ValidationError[]> {
-    const result = await this.request('/validate-table', { snapshotId, selectedTemplates, tsv });
+    const result = await this.validateTableReport(snapshotId, selectedTemplates, tsv);
     return result.issues;
+  }
+
+  async validateTableReport(snapshotId: string, selectedTemplates: TemplateRef[], tsv: string): Promise<TemplateValidationReport> {
+    return this.request('/validate-table', { snapshotId, selectedTemplates, tsv });
+  }
+
+  async searchAttribute(snapshotId: string, selectedTemplates: TemplateRef[], column: string, query: string): Promise<AttributeTerm[]> {
+    const result = await this.request('/search-attribute', { snapshotId, selectedTemplates, column, query });
+    return result.terms || [];
+  }
+
+  async checkAttribute(snapshotId: string, selectedTemplates: TemplateRef[], column: string, value: string): Promise<AttributeCheck> {
+    return this.request('/validate-attribute', { snapshotId, selectedTemplates, column, value });
   }
 
   async getResolvedTemplate(name: string): Promise<ResolvedTemplate> {

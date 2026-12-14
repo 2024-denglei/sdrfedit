@@ -35,17 +35,28 @@ import {
   collectUsedPlexKitIds,
   labelConfigDisplayName,
 } from '../../../core/models/wizard';
-import { olsService } from '../../../core/services/ols.service';
 import { unimodService, UnimodEntry } from '../../../core/services/unimod.service';
+import { TemplateOntologyInputComponent } from './template-ontology-input.component';
+import { TemplateService, AttributeTerm } from '../../../core/services/template.service';
+
+type ModificationSearchResult = Pick<UnimodEntry, 'accession' | 'name' | 'sites' | 'positions'> & { deltaMonoMass?: number };
 
 @Component({
   selector: 'wizard-protocol-value',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, TemplateOntologyInputComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="step-container">
       @if (searchError()) { <p class="help-text" role="alert">{{ searchError() }}</p> }
+      @if (reservedValues().length) {
+        <div class="quick-select">
+          @for (reserved of reservedValues(); track reserved) {
+            <button type="button" class="quick-btn" (click)="setDraft(reserved)">{{ reserved }}</button>
+          }
+        </div>
+      }
+      @if (isReservedValue() || isTextTerm()) { <p role="status">Selected: {{ value }}</p> }
       @if (hasColumn('comment[instrument]')) {
       <section class="question-region" aria-labelledby="instrument-question">
         <header class="question-header">
@@ -87,6 +98,7 @@ import { unimodService, UnimodEntry } from '../../../core/services/unimod.servic
           }
         </div>
 
+        <button type="button" class="quick-btn" (click)="setDraft(instrumentSearch().trim())" [disabled]="!instrumentSearch().trim()">Use entered instrument</button>
         @if (state().instrument) {
           <div class="selected-value">
             <span class="selected-label">{{ state().instrument!.label }}</span>
@@ -121,6 +133,7 @@ import { unimodService, UnimodEntry } from '../../../core/services/unimod.servic
 
         </label>
 
+        <wizard-template-ontology-input [column]="columnName" (termSelected)="selectCleavageAgent({ name: $event.label, msAccession: $event.id })" (valueEntered)="setDraft($event)" />
         <div class="enzyme-grid">
           @for (enzyme of cleavageAgents; track enzyme.msAccession) {
             <button
@@ -157,7 +170,7 @@ import { unimodService, UnimodEntry } from '../../../core/services/unimod.servic
         <input id="protocol-tolerance" class="form-input" type="text" placeholder="e.g. 10 ppm or 0.02 Da"
           [ngModel]="value" (ngModelChange)="setDraft($event, false)"
           (keydown.enter)="commitOnEnter($event, 'text')" (blur)="commitText()" />
-        <p class="help-text">Enter a positive number with ppm, Da, or mmu, or not available if unknown.</p>
+        <p class="help-text">{{ toleranceHelp() }}</p>
         </div>
       </section>
       }
@@ -167,7 +180,7 @@ import { unimodService, UnimodEntry } from '../../../core/services/unimod.servic
           <span class="question-number" aria-hidden="true">4</span>
           <div class="question-heading">
             <h3 id="modifications-question">Which post-translational modifications were considered?</h3>
-            <p class="step-description">Search UNIMOD or select common modifications, then specify their targets and types.</p>
+            <p class="step-description">Search the template’s modification ontologies or select a common modification, then specify targets and types.</p>
           </div>
         </header>
         <div class="question-body">
@@ -185,7 +198,7 @@ import { unimodService, UnimodEntry } from '../../../core/services/unimod.servic
 
         <!-- UNIMOD Search -->
         <div class="mod-search-section">
-          <h4>Search UNIMOD</h4>
+          <h4>Search modification terms</h4>
           <div class="autocomplete-container">
             <input
               type="text"
@@ -208,7 +221,7 @@ import { unimodService, UnimodEntry } from '../../../core/services/unimod.servic
                       <span class="option-id">{{ result.accession }}</span>
                     </div>
                     <div class="mod-option-details">
-                      <span class="mod-mass">{{ result.deltaMonoMass >= 0 ? '+' : '' }}{{ result.deltaMonoMass.toFixed(4) }} Da</span>
+                      @if (result.deltaMonoMass !== undefined) { <span class="mod-mass">{{ result.deltaMonoMass >= 0 ? '+' : '' }}{{ result.deltaMonoMass.toFixed(4) }} Da</span> }
                       <span class="mod-sites">{{ result.sites.join(', ') }}</span>
                     </div>
                   </button>
@@ -274,11 +287,15 @@ import { unimodService, UnimodEntry } from '../../../core/services/unimod.servic
                   <tr>
                     <td class="mod-name-cell">{{ mod.name }}</td>
                     <td class="mod-accession-cell">
+                      @if (mod.unimodAccession?.toUpperCase()?.startsWith('UNIMOD:')) {
                       <a
                         [href]="'https://www.unimod.org/modifications_view.php?editid1=' + getUnimodId(mod.unimodAccession)"
                         target="_blank"
                         class="unimod-link"
                       >{{ mod.unimodAccession || '-' }}</a>
+                      } @else {
+                        {{ mod.unimodAccession || '-' }}
+                      }
                     </td>
                     <td>
                       <select
@@ -286,6 +303,7 @@ import { unimodService, UnimodEntry } from '../../../core/services/unimod.servic
                         [ngModel]="mod.targetAminoAcids"
                         (ngModelChange)="updateModification(i, 'targetAminoAcids', $event)"
                       >
+                        <option value="" disabled>Select target</option>
                         <option value="N-term">N-term</option>
                         <option value="C-term">C-term</option>
                         @for (aa of aminoAcids; track aa) {
@@ -389,6 +407,10 @@ import { unimodService, UnimodEntry } from '../../../core/services/unimod.servic
               @if (column.allowNotAvailable) { <option value="not available">not available</option> }
               @if (column.allowNotApplicable) { <option value="not applicable">not applicable</option> }
             </select>
+          } @else if (hasOntology(column)) {
+            <wizard-template-ontology-input [column]="column.name" (termSelected)="selectGenericTerm($event)" (valueEntered)="setDraft($event)" />
+            @if (column.allowNotAvailable) { <button type="button" class="quick-btn" (click)="setDraft('not available')">not available</button> }
+            @if (column.allowNotApplicable) { <button type="button" class="quick-btn" (click)="setDraft('not applicable')">not applicable</button> }
           } @else {
             <input class="form-input" [id]="'template-' + column.name" type="text"
               [ngModel]="fieldValue(state(), column)" (ngModelChange)="setDraft($event, false)"
@@ -915,7 +937,6 @@ import { unimodService, UnimodEntry } from '../../../core/services/unimod.servic
 })
 export class ProtocolValueComponent {
   readonly wizardState = inject(WizardStateService);
-  private readonly ols = olsService;
   private readonly unimod = unimodService;
 
   @Input({ required: true }) columnName = '';
@@ -927,8 +948,25 @@ export class ProtocolValueComponent {
   state(): WizardState {
     const state = this.wizardState.state();
     const key = (Object.keys(PROTOCOL_COLUMNS) as Array<keyof typeof PROTOCOL_COLUMNS>).find(key => PROTOCOL_COLUMNS[key] === this.columnName);
-    return key ? { ...state, [key]: this.value || (key === 'modifications' ? [] : null) } as WizardState
+    const value = key === 'modifications' ? (Array.isArray(this.value) ? this.value : [])
+      : key === 'instrument' || key === 'cleavageAgent' ? (typeof this.value === 'object' ? this.value : null) : this.value;
+    return key ? { ...state, [key]: value } as WizardState
       : { ...state, dynamicTemplateValues: { ...state.dynamicTemplateValues, [this.columnName]: String(this.value) } };
+  }
+  reservedValues(): string[] {
+    const column = this.wizardState.getState().effectiveColumns?.find(c => c.name === this.columnName);
+    if (!column) return [];
+    return ['not available', 'not applicable', 'anonymized', 'pooled'].filter(value => !templateFieldError(column, value));
+  }
+  isReservedValue(): boolean { return typeof this.value === 'string' && this.reservedValues().includes(this.value); }
+  isTextTerm(): boolean {
+    return typeof this.value === 'string' && !!this.value && ['comment[instrument]', 'comment[cleavage agent details]', 'comment[modification parameters]'].includes(this.columnName);
+  }
+  toleranceHelp(): string {
+    const column = this.wizardState.getState().effectiveColumns?.find(c => c.name === this.columnName);
+    const rules = column?.validators?.filter(rule => rule.validatorName === 'number_with_unit') || [];
+    const units = rules.flatMap(rule => (rule.params['units'] as string[] || []));
+    return units.length ? `Enter a number with a template-approved unit: ${[...new Set(units)].join(', ')}.` : 'Enter the tolerance in the format required by the selected template.';
   }
   setDraft(value: ProtocolValue, commit = true): void {
     this.value = value;
@@ -975,6 +1013,9 @@ export class ProtocolValueComponent {
   readonly technologyColumn = computed(() => this.genericColumns().find(column => column.name === 'technology type' && this.columnName === column.name));
   readonly additionalColumns = computed(() => this.genericColumns().filter(column => column.name !== 'technology type' && this.columnName === column.name));
   readonly options = templateOptions;
+  private readonly templates = inject(TemplateService);
+  hasOntology(column: import('../../../core/models/template').TemplateColumn): boolean { return !!column.validators?.some(rule => rule.validatorName === 'ontology'); }
+  selectGenericTerm(term: AttributeTerm): void { this.setDraft(`NT=${term.label};AC=${term.id}`); }
   readonly fieldValue = templateFieldValue;
   readonly fieldError = templateFieldError;
   hasColumn(name: string): boolean { return this.columnName === name; }
@@ -1009,7 +1050,7 @@ export class ProtocolValueComponent {
 
   // Modification search
   readonly modSearch = signal('');
-  readonly modResults = signal<UnimodEntry[]>([]);
+  readonly modResults = signal<ModificationSearchResult[]>([]);
   readonly showModResults = signal(false);
 
   async searchInstrument(query: string): Promise<void> {
@@ -1021,16 +1062,20 @@ export class ProtocolValueComponent {
     }
 
     try {
-      const results = await this.ols.searchInstrument(query);
+      const state = this.wizardState.getState();
+      if (!state.templateSnapshotId) throw new Error('Select templates before searching.');
+      const results = await this.templates.searchAttribute(state.templateSnapshotId, state.selectedTemplates || [], 'comment[instrument]', query);
       if (this.instrumentSearch() !== query) return;
       this.instrumentResults.set(results.map(r => ({
         id: r.id,
         label: r.label,
-        ontology: r.ontologyPrefix?.toUpperCase() || 'MS',
+        ontology: r.ontology?.toUpperCase(),
       })));
       this.showInstrumentResults.set(true);
-    } catch {
+    } catch (error) {
+      if (this.instrumentSearch() !== query) return;
       this.instrumentResults.set([]);
+      this.searchError.set(error instanceof Error ? error.message : 'Ontology search unavailable. Try again.');
     }
   }
 
@@ -1064,18 +1109,29 @@ export class ProtocolValueComponent {
     }
 
     try {
-      const results = await this.unimod.searchModifications(query, 10);
+      const state = this.wizardState.getState();
+      if (!state.templateSnapshotId) throw new Error('Select templates before searching.');
+      const terms = await this.templates.searchAttribute(state.templateSnapshotId, state.selectedTemplates || [], 'comment[modification parameters]', query);
+      // Local metadata enriches approved hits; it never supplies search candidates.
+      const results = await Promise.all(terms.map(async term => {
+        const metadata = term.id.toUpperCase().startsWith('UNIMOD:')
+          ? await this.unimod.getByAccession(term.id).catch(() => undefined) : undefined;
+        return { accession: term.id, name: term.label, sites: metadata?.sites || [],
+          positions: metadata?.positions || [], deltaMonoMass: metadata?.deltaMonoMass };
+      }));
       if (this.modSearch() !== query) return;
       this.modResults.set(results);
       this.showModResults.set(true);
-    } catch {
+    } catch (error) {
+      if (this.modSearch() !== query) return;
       this.modResults.set([]);
+      this.searchError.set(error instanceof Error ? error.message : 'Ontology search unavailable. Try again.');
     }
   }
 
-  selectUnimodEntry(entry: UnimodEntry): void {
+  selectUnimodEntry(entry: ModificationSearchResult): void {
     // Create a modification from the UNIMOD entry with default settings
-    const defaultSite = entry.sites[0] || 'Anywhere';
+    const defaultSite = entry.sites[0] || ''; // Unknown sites must be supplied by the user.
     const defaultPosition = this.inferPosition(entry);
 
     const mod: WizardModification = {
@@ -1202,7 +1258,7 @@ export class ProtocolValueComponent {
     this.setDraft([...existing, ...suggested.filter(mod => !existing.some(e => e.name === mod.name && e.targetAminoAcids === mod.targetAminoAcids && e.position === mod.position))]);
   }
 
-  private inferPosition(entry: UnimodEntry): ModificationPosition {
+  private inferPosition(entry: ModificationSearchResult): ModificationPosition {
     const positions = entry.positions || [];
     if (positions.includes('Protein N-term')) return 'Protein N-term';
     if (positions.includes('Any N-term')) return 'Any N-term';

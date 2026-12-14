@@ -136,7 +136,7 @@ def test_detailed_snapshot_preserves_assignments_without_changing_legacy_context
 
 
 @pytest.mark.parametrize('mode', ['manual', 'auto'])
-async def test_agent_scopes_automatic_prompt_and_returns_report_only_for_auto(monkeypatch, mode):
+async def test_agent_scopes_automatic_prompt_and_returns_report_only_for_auto(monkeypatch, mode, protocol_yaml_snapshot):
     requests = []
     proposals = []
 
@@ -157,7 +157,7 @@ async def test_agent_scopes_automatic_prompt_and_returns_report_only_for_auto(mo
 
     monkeypatch.setattr(agent, 'LlmClient', Client)
     monkeypatch.setattr(agent, 'get_session_store', lambda: SessionStore())
-    request = ChatRequest(sessionId='auto-test', executionMode=mode, focusStep='protocol',
+    request = ChatRequest(sessionId='auto-test', executionMode=mode, focusStep='protocol', wizardState=protocol_yaml_snapshot,
                           messages=[{'role': 'user', 'content': 'Set tolerance from my methods.'}])
     events = [event async for event in agent.run_agent(request)]
     assert events[-1]['type'] == 'done'

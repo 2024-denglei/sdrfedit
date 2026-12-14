@@ -20,7 +20,7 @@ from ..config import get_settings
 from ..parsing.base import ParsedDocument, PdfParseError
 from ..parsing.factory import get_pdf_parser
 from ..session import get_session_store
-from . import celllines, literature, ontology, pride, pride_technical, spec_search, templates, supplements
+from . import celllines, literature, pride, pride_technical, spec_search, templates, supplements
 from .http import ToolHttpError, get_bytes, get_text
 from .publication_cache import cached_download, SupplementDownloadError
 
@@ -267,16 +267,28 @@ async def _search_specification(args: dict, _session: str) -> Any:
 
 
 async def _search_ontology(args: dict, _session: str) -> Any:
-    return await ontology.search_terms(
-        args["query"],
-        column=args["column"],
-        ontologies=args.get("ontologies"),
-        limit=int(args.get("limit", 8)),
-    )
+    from ..attribute_rules import active_rules, column_rule, search
+    rules = active_rules.get()
+    if rules is None:
+        raise ToolHttpError('Select and resolve templates before searching ontology terms. No fallback ontology list is used.')
+    if not str(args['query']).strip():
+        raise ToolHttpError('A non-empty query is required.')
+    return await search(column_rule(rules, args['column']), args['query'], min(20, max(1, int(args.get('limit', 8)))))
 
 
 async def _verify_ontology_term(args: dict, _session: str) -> Any:
-    return await ontology.verify_term(args["accession"], args.get("expectedLabel"))
+    from ..attribute_rules import active_rules, column_rule, ontology_rules, serialized_value, verify
+    rules = active_rules.get()
+    if rules is None:
+        raise ToolHttpError('Select and resolve templates before verifying ontology terms.')
+    column = column_rule(rules, args['column'])
+    if not ontology_rules(column):
+        raise ToolHttpError('This attribute has no ontology rule. Use its enum or text/format rule.')
+    value = serialized_value({'id': args['accession'], 'label': args.get('expectedLabel', '')})
+    result = await verify(column, value)
+    valid = result['status'] == 'valid'
+    return {'ok': valid, 'valid': valid, 'column': column['name'], 'accession': args['accession'],
+            **result, **({'reason': result['message']} if 'message' in result else {})}
 
 
 async def _search_cell_line(args: dict, _session: str) -> Any:
@@ -880,7 +892,7 @@ TOOLS: list[dict[str, Any]] = [
                     "ontologies": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Optional override; normally omit and let column mapping choose.",
+                        "description": "Legacy compatibility only; selected template constraints always take precedence.",
                     },
                     "limit": {"type": "integer"},
                 },
@@ -896,16 +908,18 @@ TOOLS: list[dict[str, Any]] = [
         "declaration": {
             "name": "verify_ontology_term",
             "description": (
-                "Confirm an OLS CURIE (e.g. UNIMOD:4, MS:1000031) exists and matches a label. "
+                "Verify an OLS CURIE (e.g. UNIMOD:4, MS:1000031) for a specific SDRF column: "
+                "check the selected YAML template's ontologies, parent constraints, obsolete status and label. "
                 "Do NOT use for Cellosaurus CVCL_… ids — use verify_cellosaurus_accession."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "column": {"type": "string", "description": "Target SDRF column, e.g. comment[instrument]. Required to enforce template constraints."},
                     "accession": {"type": "string", "description": "e.g. UNIMOD:4"},
                     "expectedLabel": {"type": "string"},
                 },
-                "required": ["accession"],
+                "required": ["column", "accession"],
             },
         },
         "handler": _verify_ontology_term,

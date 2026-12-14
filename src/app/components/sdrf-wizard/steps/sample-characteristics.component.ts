@@ -29,23 +29,13 @@ import {
   parseCharacteristicInnerName,
   isWizardSkippedCharacteristic,
 } from '../../../core/models/wizard';
-import { olsService } from '../../../core/services/ols.service';
-import { OntologySuggestion } from '../../../core/models/ontology';
-
-function suggestionToTerm(s: OntologySuggestion): OntologyTerm {
-  return {
-    id: s.id,
-    label: s.label,
-    iri: s.iri,
-    ontologyPrefix: s.ontologyPrefix,
-    ontology: s.ontologyPrefix,
-  };
-}
+import { TemplateService } from '../../../core/services/template.service';
+import { TemplateOntologyInputComponent } from './template-ontology-input.component';
 
 @Component({
   selector: 'wizard-sample-characteristics',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, TemplateOntologyInputComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="step-container">
@@ -130,7 +120,10 @@ function suggestionToTerm(s: OntologySuggestion): OntologyTerm {
     <ng-template #fieldTpl let-col let-required="required">
       <section class="attribute-row" [attr.data-column]="col.name" [class.missing]="required && isMissingRequired(col)">
         <button type="button" class="attribute-summary" [attr.aria-expanded]="editingColumn() === col.name" (click)="openEditor(col.name)">
-          <strong>{{ columnTitle(col) }} @if (required) { <span class="req">*</span> } @if (required && isMissingRequired(col)) { <span class="missing-tag">Needs a value</span> }</strong>
+          <span class="attribute-heading">
+            <strong>{{ columnTitle(col) }} @if (required) { <span class="req">*</span> }</strong>
+            @if (required && isMissingRequired(col)) { <span class="missing-tag">Needs a value</span> }
+          </span>
           <span class="attribute-value">{{ summaryValues(col.name) }}<small>{{ assignmentSummary(col.name) }}</small></span>
           <span class="edit-label">{{ editingColumn() === col.name ? 'Close' : choices(col.name).length ? 'Edit' : 'Set value' }}</span>
         </button>
@@ -138,17 +131,28 @@ function suggestionToTerm(s: OntologySuggestion): OntologyTerm {
           <div class="attribute-editor">
             <div class="attribute-editor-scroll" role="region" [attr.aria-label]="columnTitle(col) + ' settings'" tabindex="0">
             <p class="help-text">{{ col.description || hintFor(col) }}</p>
+            @if (aiEnabled || state().aiLockedFields?.includes(col.name)) {
+              <button type="button" class="editor-button" (click)="wizardState.toggleAiLock(col.name)">
+                {{ state().aiLockedFields?.includes(col.name) ? 'Unlock AI edits' : 'Lock AI edits for this field' }}
+              </button>
+            }
             @if (draftChoices().length) {
               <div class="assignment-value-list">
                 @for (choice of draftChoices(); track choice.value) {
                   <div class="assignment-value-row">
                     <div class="assignment-value-label"><strong>{{ choice.value }}</strong>
                       @if (choice.ontologyTerm?.id) { <span class="ontology-id">{{ choice.ontologyTerm?.id }}</span> }
-                      <small>{{ countAssignments(choice.value) }} samples assigned</small>
+                      <small [class.assignment-hint]="countAssignments(choice.value) === 0" aria-live="polite">
+                        @if (countAssignments(choice.value) === 0) {
+                          Choose samples or apply to all.
+                        } @else {
+                          {{ countAssignments(choice.value) }} samples assigned
+                        }
+                      </small>
                     </div>
                     <div class="value-actions">
-                    <button type="button" class="editor-button" [attr.title]="'Assign ' + choice.value + ' to all samples'" (click)="assignAllSamples(choice.value)">All</button>
-                    <button type="button" class="editor-button" (click)="openSamplePicker(choice.value)">Select samples</button>
+                    <button type="button" class="editor-button" [class.assignment-next]="state().samples.length > 0 && countAssignments(choice.value) === state().samples.length" [attr.aria-pressed]="state().samples.length > 0 && countAssignments(choice.value) === state().samples.length" [attr.title]="'Assign ' + choice.value + ' to all samples'" (click)="assignAllSamples(choice.value)">All samples</button>
+                    <button type="button" class="editor-button" [class.assignment-next]="countAssignments(choice.value) === 0" (click)="openSamplePicker(choice.value)">Select samples</button>
                     <button type="button" class="editor-button remove" [attr.aria-label]="'Remove ' + choice.value" (click)="removeDraftChoice(choice.value)">×</button>
                     </div>
                   </div>
@@ -158,6 +162,9 @@ function suggestionToTerm(s: OntologySuggestion): OntologyTerm {
             @if (valueEditorOpen()) {
               <div class="candidate-editor">
                 <h4>Add a value</h4>
+            @if (col.ontologies?.length) {
+              <wizard-template-ontology-input [column]="col.name" (termSelected)="selectOntology(col.name, $event)" (valueEntered)="addDraftChoice($event)" />
+            } @else {
             <label class="form-label" [attr.for]="'attribute-search-' + col.name">{{ columnTitle(col) }}</label>
             <div class="autocomplete-container">
               <input type="text" class="form-input" [id]="'attribute-search-' + col.name" [ngModel]="searchQuery(col.name)" (ngModelChange)="onSearch(col, $event)" (keydown.enter)="confirmSearch(col, $event)" (focus)="activeColumn.set(col.name)" [placeholder]="searchPlaceholder(col)" />
@@ -169,11 +176,13 @@ function suggestionToTerm(s: OntologySuggestion): OntologyTerm {
                 </div>
               }
             </div>
+            }
             <div class="quick-row">@for (pick of quickPicks(col); track pick) { @if (!hasDraftChoice(pick)) { <button type="button" class="quick-btn" (click)="addDraftChoice(pick)">{{ pick }}</button> } }</div>
               </div>
             } @else {
               <button type="button" class="editor-button add-value" (click)="openValueEditor()">+ Add value</button>
             }
+            @for (warning of saveWarnings(); track $index) { <p class="status" role="status">Warning: {{ warning }}</p> }
             @if (saveError()) { <p class="status error" role="alert">{{ saveError() }}</p> }
             </div>
             <div class="editor-footer attribute-editor-actions"><span class="impact-message" aria-live="polite">{{ draftImpact() }}</span>@if (!saveError()) { <span class="help-text">Changes saved automatically</span> }</div>
@@ -194,6 +203,7 @@ function suggestionToTerm(s: OntologySuggestion): OntologyTerm {
     .assignment-value-row { display: flex; align-items: center; gap: 12px; padding: 14px 0; border-bottom: 1px solid #dce4ef; flex-wrap: wrap; }
     .assignment-value-label { flex: 1; min-width: 140px; overflow-wrap: anywhere; font-size: 13px; }
     .assignment-value-label small { display: block; color: #64748b; margin-top: 4px; }
+    .assignment-value-label .assignment-hint { color: #2563eb; }
     .ontology-id { display: inline-block; font-size: 11px; color: #64748b; background: #edf2f8; border: 1px solid #dce4ef; border-radius: 4px; padding: 2px 6px; margin-left: 6px; }
     .sample-picker { width: min(680px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); padding: 0; border: 1px solid #dce4ef; border-radius: 12px; color: #334155; background: #fff; box-shadow: 0 16px 60px #0f172a40; }
     .sample-picker[open] { display: flex; flex-direction: column; }
@@ -210,7 +220,8 @@ function suggestionToTerm(s: OntologySuggestion): OntologyTerm {
     .step-container { width: 100%; }
     .attribute-row { border-bottom: 1px solid #e2e8f0; }
     .attribute-summary { width: 100%; display: flex; align-items: center; gap: 12px; padding: 16px 0; border: 0; background: #fff; color: #334155; text-align: left; cursor: pointer; font: inherit; }
-    .attribute-summary strong { width: 140px; flex-shrink: 0; font-size: 13px; }
+    .attribute-heading { width: 140px; flex-shrink: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 5px; }
+    .attribute-heading strong { font-size: 13px; }
     .attribute-value { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
     .attribute-value small { display: block; margin-top: 3px; color: #64748b; font-size: 12px; }
     .edit-label { color: #2563eb; font-size: 12px; }
@@ -221,6 +232,7 @@ function suggestionToTerm(s: OntologySuggestion): OntologyTerm {
     .mode-buttons { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
     .editor-button { padding: 8px 12px; border: 1px solid #dce4ef; border-radius: 7px; background: #fff; color: #334155; font: inherit; font-size: 12px; cursor: pointer; }
     .editor-button[aria-pressed="true"] { color: #2563eb; border-color: #2563eb; background: #eff6ff; }
+    .editor-button.assignment-next { border-color: #bfdbfe; background: #eff6ff; color: #1d4ed8; }
     .editor-button.primary { background: #2563eb; color: #fff; }
     .editor-button:disabled { opacity: .45; cursor: not-allowed; }
     .editor-footer { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
@@ -246,7 +258,7 @@ function suggestionToTerm(s: OntologySuggestion): OntologyTerm {
     .attribute-editor .quick-row { margin-top: 8px; }
     .attribute-editor .choice-chips { margin: 12px 0; }
     .attribute-editor .form-input { min-width: 0; }
-    @media (max-width: 600px) { .attribute-summary { flex-wrap: wrap; } .attribute-summary strong { flex: 1; } .attribute-value { order: 3; flex-basis: 100%; } .assignment-grid { grid-template-columns: 1fr; } }
+    @media (max-width: 600px) { .attribute-summary { flex-wrap: wrap; } .attribute-heading { flex: 1; min-width: 0; } .attribute-value { order: 3; flex-basis: 100%; } .assignment-grid { grid-template-columns: 1fr; } }
 
     .step-header { margin-bottom: 16px; }
     .step-header h3 { margin: 0 0 6px; font-size: 18px; font-weight: 600; color: #111827; }
@@ -285,9 +297,8 @@ function suggestionToTerm(s: OntologySuggestion): OntologyTerm {
     .attribute-row.missing { border-color: #fca5a5; background: #fef2f2; }
     .form-label { display: block; font-size: 13px; font-weight: 600; color: #111827; margin-bottom: 6px; }
     .missing-tag {
-      display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 999px;
-      background: #fee2e2; color: #991b1b; font-size: 10px; font-weight: 700; text-transform: uppercase;
-      letter-spacing: 0.03em; vertical-align: middle;
+      display: inline-block; padding: 2px 7px; border-radius: 999px; white-space: nowrap;
+      background: #fee2e2; color: #991b1b; font-size: 10px; font-weight: 600; line-height: 1.2;
     }
     .help-text { display: block; font-size: 12px; font-weight: 400; color: #6b7280; margin-top: 2px; }
     .req { color: #ef4444; }
@@ -342,7 +353,8 @@ export class SampleCharacteristicsComponent implements OnInit, OnDestroy {
   @Input() aiEnabled = false;
 
   readonly wizardState = inject(WizardStateService);
-  private readonly ols = olsService;
+  private readonly templates = inject(TemplateService);
+  private choiceRequest = 0;
   readonly state = this.wizardState.state;
 
   readonly editingColumn = signal<string | null>(null);
@@ -422,7 +434,7 @@ export class SampleCharacteristicsComponent implements OnInit, OnDestroy {
     document.removeEventListener('pointercancel', this.stopDrag);
     window.removeEventListener('blur', this.stopDrag);
   };
-  ngOnDestroy(): void { this.stopDrag(); }
+  ngOnDestroy(): void { this.choiceRequest++; this.stopDrag(); }
   applyAssignmentBatch(): void {
     const value = this.assignmentValue(), selected = this.assignmentSelection();
     if (!this.hasDraftChoice(value)) return;
@@ -431,6 +443,7 @@ export class SampleCharacteristicsComponent implements OnInit, OnDestroy {
     this.closeSamplePicker();
   }
   readonly saveError = signal('');
+  readonly saveWarnings = signal<string[]>([]);
   private editingSamples: string[] = [];
   readonly singleValueAssignedToAll = computed(() => this.draftChoices().length === 1 && this.draftAssignments().length === this.state().samples.length && this.draftAssignments().every(value => value === this.draftChoices()[0].value));
   readonly draftImpact = computed(() => `${this.draftAssignments().filter(Boolean).length} / ${this.state().samples.length} samples assigned.`);
@@ -443,6 +456,7 @@ export class SampleCharacteristicsComponent implements OnInit, OnDestroy {
     return `${this.state().samples.filter(sample => choices.some(choice => choice.value === sample.characteristicValues?.[name])).length} / ${this.state().samples.length} samples assigned`;
   }
   openEditor(name: string): void {
+    this.choiceRequest++;
     if (this.editingColumn() === name) { this.closeEditor(); return; }
     this.editingColumn.set(name);
     this.closeSamplePicker(); this.assignmentSelection.set(new Set()); this.assignmentValue.set('');
@@ -450,9 +464,9 @@ export class SampleCharacteristicsComponent implements OnInit, OnDestroy {
     this.draftAssignments.set(this.state().samples.map(sample => sample.characteristicValues?.[name] ?? (this.choices(name).length === 1 ? this.choices(name)[0].value : '')));
     this.valueEditorOpen.set(this.draftChoices().length === 0);
     this.editingSamples = this.state().samples.map(sample => sample.sourceName);
-    this.saveError.set(''); this.searchResults.set([]); this.searchMap.set({});
+    this.saveError.set(''); this.saveWarnings.set([]); this.searchResults.set([]); this.searchMap.set({});
   }
-  closeEditor(): void { this.closeSamplePicker(); this.editingColumn.set(null); this.activeColumn.set(null); this.searchResults.set([]); }
+  closeEditor(): void { this.choiceRequest++; this.closeSamplePicker(); this.editingColumn.set(null); this.activeColumn.set(null); this.searchResults.set([]); }
   openValueEditor(): void {
     this.searchMap.set({}); this.searchResults.set([]); this.activeColumn.set(null);
     this.valueEditorOpen.set(true);
@@ -471,12 +485,28 @@ export class SampleCharacteristicsComponent implements OnInit, OnDestroy {
     else this.addFreeText(col);
   }
   hasDraftChoice(value: string): boolean { return this.draftChoices().some(choice => choice.value.toLowerCase() === value.toLowerCase()); }
-  addDraftChoice(value: string, ontologyTerm?: OntologyTerm): void {
-    if (!ontologyTerm && this.editingColumn() === 'characteristics[organism]') {
-      const id = ({ 'Homo sapiens': 'NCBITaxon:9606', 'Mus musculus': 'NCBITaxon:10090' } as Record<string, string>)[value];
-      if (id) ontologyTerm = { id, label: value, ontologyPrefix: 'NCBITaxon' };
+  async addDraftChoice(value: string, ontologyTerm?: OntologyTerm): Promise<void> {
+    const column = this.editingColumn(), snapshot = this.state(), request = ++this.choiceRequest;
+    this.saveError.set(''); this.saveWarnings.set([]);
+    try {
+      if (!column || !snapshot.templateSnapshotId) throw new Error('Resolve templates before adding values.');
+      const input = ontologyTerm ? `NT=${value};AC=${ontologyTerm.id}` : value;
+      const check = await this.templates.checkAttribute(snapshot.templateSnapshotId, snapshot.selectedTemplates || [], column, input);
+      if (request !== this.choiceRequest || this.editingColumn() !== column) return;
+      if (check.status !== 'valid') throw new Error(`${check.status === 'incomplete' ? 'Not yet verified: ' : ''}${check.message || 'Value does not satisfy the template.'}`);
+      if (this.state() !== snapshot) throw new Error('The wizard changed during validation. Add the value again.');
+      this.saveWarnings.set(check.warnings || []);
+      if (check.term) { value = check.term.label; ontologyTerm = check.term; }
+    } catch (error) {
+      if (request === this.choiceRequest) this.saveError.set(error instanceof Error ? error.message : 'Could not verify value.');
+      return;
     }
-    if (!this.hasDraftChoice(value)) { this.draftChoices.update(choices => [...choices, { value, ontologyTerm }]); this.applyDraft(); }
+    if (!this.hasDraftChoice(value)) {
+      const firstValue = this.draftChoices().length === 0;
+      this.draftChoices.update(choices => [...choices, { value, ontologyTerm }]);
+      if (firstValue) this.draftAssignments.update(assignments => assignments.map(() => value));
+      this.applyDraft();
+    }
     if (!this.saveError()) {
       this.valueEditorOpen.set(false); this.activeColumn.set(null); this.searchResults.set([]); this.searchMap.set({});
     }
@@ -585,7 +615,13 @@ export class SampleCharacteristicsComponent implements OnInit, OnDestroy {
   }
 
   quickPicks(col: WizardCharacteristicColumnMeta): string[] {
-    return getQuickPickSuggestions(col.name, col);
+    const definition = this.state().effectiveColumns?.find(column => column.name === col.name);
+    const enumRule = definition?.validators?.find(rule => rule.validatorName === 'values');
+    const examples = definition?.validators?.flatMap(rule => rule.params.examples || []) || [];
+    const picks = enumRule?.params.values || (examples.length ? examples.slice(0, 6) : getQuickPickSuggestions(col.name, col));
+    return [...new Set([...picks, ...(col.allowNotAvailable ? ['not available'] : []), ...(col.allowNotApplicable ? ['not applicable'] : [])])]
+      .filter(value => value !== 'not available' || !!col.allowNotAvailable)
+      .filter(value => value !== 'not applicable' || !!col.allowNotApplicable);
   }
 
   searchQuery(columnName: string): string {
@@ -635,28 +671,20 @@ export class SampleCharacteristicsComponent implements OnInit, OnDestroy {
       this.searchResults.set([]);
       return;
     }
-    const key = getSpecialtyCharacteristicKey(col.name);
+    // Free-text and enum attributes must never acquire an implicit ontology rule.
+    if (!col.ontologies?.length) { this.searchResults.set([]); return; }
+    const snapshot = this.state();
     try {
-      let suggestions: OntologySuggestion[] = [];
-      if (key === 'organism') {
-        suggestions = await this.ols.searchOrganism(q);
-      } else if (key === 'disease') {
-        suggestions = await this.ols.searchDisease(q);
-      } else if (key === 'organism part') {
-        suggestions = await this.ols.searchTissue(q);
-      } else if (col.ontologies?.length) {
-        const response = await this.ols.search({
-          query: q,
-          ontology: col.ontologies,
-          rows: 12,
-        });
-        suggestions = response.suggestions;
+      if (!snapshot.templateSnapshotId) throw new Error('Resolve templates before searching.');
+      const terms = await this.templates.searchAttribute(snapshot.templateSnapshotId, snapshot.selectedTemplates || [], col.name, q);
+      if (this.state().templateSnapshotId === snapshot.templateSnapshotId && this.activeColumn() === col.name && this.searchQuery(col.name).trim() === q) {
+        this.searchResults.set(terms);
       }
+    } catch (error) {
       if (this.activeColumn() === col.name && this.searchQuery(col.name).trim() === q) {
-        this.searchResults.set(suggestions.slice(0, 12).map(suggestionToTerm));
+        this.searchResults.set([]);
+        this.saveError.set(error instanceof Error ? error.message : 'Ontology search unavailable. Retry before adding a value.');
       }
-    } catch {
-      this.searchResults.set([]);
     }
   }
 }

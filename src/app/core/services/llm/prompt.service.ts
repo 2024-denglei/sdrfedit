@@ -38,9 +38,13 @@ const SDRF_SYSTEM_PROMPT = `You are an expert in proteomics data annotation, spe
 - characteristics[biological replicate]: Integer starting from 1 per condition
 - assay name: Unique MS run identifier
 - comment[instrument]: MS ontology term (e.g., "Q Exactive HF")
-- comment[data file]: Raw file name
+- comment[data file]: Raw file name only, including its extension; never a path or URL
 - comment[label]: Label type (e.g., "label free sample", "TMT126")
 - technology type: Usually "proteomic profiling by mass spectrometry"
+
+### File Locations:
+- comment[file uri]: Full download URI for the corresponding data file, preserving any query string
+- Use verified repository/user-provided URLs only; never invent a download path
 
 ### Reserved Words (MUST use instead of empty cells):
 - "not available": Value unknown or not recorded

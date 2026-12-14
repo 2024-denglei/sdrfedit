@@ -32,6 +32,7 @@ import { ValidationResult } from '../../core/models/validation';
 import { getSdrfColumnConfig } from '../../core/models/sdrf-config';
 import { SdrfParserService, SdrfParseResult } from '../../core/services/sdrf-parser.service';
 import { SdrfValidatorService } from '../../core/services/sdrf-validator.service';
+import { TemplateService } from '../../core/services/template.service';
 import { SdrfExportService } from '../../core/services/sdrf-export.service';
 import { setValueForSample } from '../../core/utils/modifier-utils';
 import { SdrfCellEditorComponent } from '../sdrf-cell-editor/sdrf-cell-editor.component';
@@ -395,7 +396,7 @@ const BUFFER_ROWS = 10;
                       [checked]="validationMode() === 'api'"
                       (change)="switchValidationMode('api')"
                     />
-                    PRIDE API
+                    Template + ontology service
                   </label>
                   <label class="backend-option" [class.selected]="validationMode() === 'local'">
                     <input
@@ -408,9 +409,9 @@ const BUFFER_ROWS = 10;
                   </label>
                   <span class="validation-backend-hint">
                     @if (validationMode() === 'api') {
-                      Sends the current SDRF to PRIDE's deployed validator service.
+                      Checks this SDRF against its template rules, including ontology terms.
                     } @else {
-                      Runs the local sdrf-pipelines validator in the browser and keeps the SDRF on this device.
+                      Runs format checks in the browser. Ontology verification may contact OLS; network failures require a retry.
                     }
                   </span>
                 </div>
@@ -436,7 +437,7 @@ const BUFFER_ROWS = 10;
                   } @else if (validationMode() === 'local' && pyodideState() === 'not-loaded') {
                     <span class="template-loading">Load the local validator to see templates</span>
                   } @else if (validationMode() === 'api' && !usingApiFallback()) {
-                    <span class="template-loading">Connect to the PRIDE API to load templates</span>
+                    <span class="template-loading">Connect to the template service to load rules</span>
                   } @else if (pyodideState() === 'error') {
                     <span class="template-loading">Templates unavailable</span>
                   } @else {
@@ -450,7 +451,7 @@ const BUFFER_ROWS = 10;
                     @if (pyodideValidating()) {
                       <span class="spinner-sm"></span> Validating...
                     } @else if (validationMode() === 'api') {
-                      Validate via API
+                      Validate templates and terms
                     } @else if (pyodideState() === 'not-loaded') {
                       Load Local Validator & Validate
                     } @else {
@@ -462,7 +463,8 @@ const BUFFER_ROWS = 10;
                 <!-- Results Summary -->
                 @if (pyodideHasValidated() && !pyodideValidating()) {
                   <div class="validation-summary-row">
-                    @if (pyodideErrorCount() === 0 && pyodideWarningCount() === 0) {
+                    <span role="status">{{ validationCoverage() }}</span>
+                    @if (validationCoverage() === 'Checks completed' && pyodideErrorCount() === 0 && pyodideWarningCount() === 0) {
                       <span class="validation-success">✓ Validation passed - no issues found</span>
                     } @else {
                       @if (pyodideErrorCount() > 0) {
@@ -2386,6 +2388,8 @@ export class SdrfEditorComponent implements OnInit, OnChanges, AfterViewInit, On
 
   /** Active validation backend */
   validationMode = signal<ValidationBackendMode>('api');
+  private readonly templateValidation = inject(TemplateService);
+  readonly validationCoverage = signal('Not checked');
 
   /** Aggregated validation errors (grouped by message) */
   aggregatedErrors = computed(() => this.aggregateErrors(this.pyodideErrors()));
@@ -2639,6 +2643,18 @@ export class SdrfEditorComponent implements OnInit, OnChanges, AfterViewInit, On
    */
   async initPyodide(mode: ValidationBackendMode = this.validationMode()): Promise<void> {
     try {
+      if (mode === 'api') {
+        const snapshotId = this.table()?.metadata?.templateSnapshotId;
+        if (snapshotId) await this.templateValidation.restoreSnapshot(snapshotId);
+        else await this.templateValidation.fetchTemplates();
+        const names = this.templateValidation.allTemplates().map(template => template.name);
+        this.pyodideService.availableTemplates.set(names);
+        const refs = this.table()?.metadata?.templateRefs;
+        const detected = refs?.map(ref => ref.name) || (this.table() ? this.pyodideService.detectTemplates(sdrfExport.exportToTsv(this.table()!)) : this.selectedTemplates());
+        const available = detected.filter(name => names.includes(name));
+        this.selectedTemplates.set(available.length ? available : names.includes('ms-proteomics') ? ['ms-proteomics'] : names.slice(0, 1));
+        return;
+      }
       await this.pyodideService.initialize({
         mode,
         allowApiFallback: mode === 'auto',
@@ -2687,19 +2703,37 @@ export class SdrfEditorComponent implements OnInit, OnChanges, AfterViewInit, On
 
     // Initialize the selected backend if needed
     if (
-      (mode === 'api' && !this.usingApiFallback()) ||
+      (mode === 'api' && (!this.templateValidation.catalog() || (!!this.table()?.metadata?.templateSnapshotId && this.templateValidation.catalog()?.snapshotId !== this.table()?.metadata?.templateSnapshotId))) ||
       (mode === 'local' && this.pyodideState() !== 'ready')
     ) {
       await this.initPyodide(mode);
     }
 
     this.pyodideValidating.set(true);
+    this.validationCoverage.set('Checking…');
     this.pyodideErrors.set([]);
 
     try {
       // Convert table to TSV
       const currentTable = this.table()!;
       const tsvContent = sdrfExport.exportToTsv(currentTable);
+      if (mode === 'api') {
+        const catalogue = this.templateValidation.catalog();
+        if (!catalogue || (currentTable.metadata?.templateSnapshotId && catalogue.snapshotId !== currentTable.metadata.templateSnapshotId)) throw new Error('The required template snapshot is unavailable. Retry validation.');
+        const selection = JSON.stringify(this.selectedTemplates());
+        const savedRefs = currentTable.metadata?.templateRefs || [];
+        const refs = this.selectedTemplates().map(name => savedRefs.find(ref => ref.name === name) || {
+          name, version: this.templateValidation.getTemplateVersion(name),
+        });
+        const report = await this.templateValidation.validateTableReport(catalogue.snapshotId, refs, tsvContent);
+        if (this.table() !== currentTable || sdrfExport.exportToTsv(this.table()!) !== tsvContent || JSON.stringify(this.selectedTemplates()) !== selection || this.validationMode() !== mode) {
+          this.validationCoverage.set('Table or rules changed. Run validation again.');
+          return;
+        }
+        this.pyodideErrors.set(report.issues);
+        this.validationCoverage.set(report.complete ? 'Checks completed' : 'Validation incomplete — some rules or terms could not be checked');
+        return;
+      }
 
       // Debug: Log the column state for any sdrf template columns
       const templateCol = currentTable.columns.find(c => c.name.includes('sdrf template'));
@@ -2724,15 +2758,17 @@ export class SdrfEditorComponent implements OnInit, OnChanges, AfterViewInit, On
         tsvContent,
         templatesToUse,
         {
-          skipOntology: true,
+          skipOntology: false,
           mode,
           allowApiFallback: false,
         }
       );
 
       this.pyodideErrors.set(errors);
+      this.validationCoverage.set('Local checks returned. Use template validation to confirm coverage.');
     } catch (err) {
       console.error('Pyodide validation failed:', err);
+      this.validationCoverage.set('Validation unavailable — not verified');
       this.pyodideErrors.set([{
         message: `Validation failed: ${err instanceof Error ? err.message : String(err)}`,
         row: -1,

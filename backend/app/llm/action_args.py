@@ -144,11 +144,7 @@ def validate_value(kind, value):
                 if not isinstance(entry, list) or not 1 <= len(entry) <= 3: raise ValueError('expected [fileName, fractionId?, technicalReplicate?]')
                 text(entry[0], True)
                 for val in entry[1:]: integer(val, 1)
-    elif kind == 'tolerance':
-        val = text(value)
-        if not val or val.lower() == 'not available': return
-        match = re.fullmatch(r'(\d+(?:\.\d+)?|\.\d+)\s*(ppm|da|mmu)', val, re.I)
-        if not match or not math.isfinite(float(match[1])) or float(match[1]) <= 0: raise ValueError('expected a positive mass tolerance with ppm, Da or mmu')
+    elif kind == 'tolerance': text(value)  # Units and sentinels belong to the selected YAML rule.
     else: raise ValueError(f'unknown parameter kind {kind}')
 
 
@@ -173,10 +169,7 @@ def normalize_action_args(op, args, sample_count=None):
             kind = {'comment[instrument]':'term', 'comment[cleavage agent details]':'enzyme',
                     'comment[modification parameters]':'modifications', 'comment[precursor mass tolerance]':'tolerance',
                     'comment[fragment mass tolerance]':'tolerance'}.get(column, 'text')
-            validate_value(kind, args[1])
-        if op == 'setInstrument' or (op == 'setProtocolValue' and args[0].strip() == 'comment[instrument]'):
-            value = args[0] if op == 'setInstrument' else args[1]
-            if not re.fullmatch(r'MS:\d{7}', value['id'].strip()): raise ValueError('instrument accession must be MS: followed by 7 digits')
+            validate_value('text' if isinstance(args[1], str) else kind, args[1])
         if op == 'setSourceNames':
             names = [v.strip() for v in args[0]]
             if len(set(names)) != len(names): raise ValueError('source names must be unique')

@@ -42,9 +42,34 @@ class TableValidation(Selection):
 
 @router.post('/validate-table')
 async def validate_table(selection: TableValidation):
-    from ..template_validation import validate_table as check
+    from ..template_validation import validate_table_complete as check
     try:
         snapshot = await get_catalog().get(selection.snapshotId)
-        return check(snapshot, [ref.model_dump(exclude_none=True) for ref in selection.selectedTemplates], selection.tsv)
+        return await check(snapshot, [ref.model_dump(exclude_none=True) for ref in selection.selectedTemplates], selection.tsv)
     except (CatalogError, ValueError) as exc:
         raise HTTPException(422, str(exc)) from exc
+
+class AttributeRequest(Selection):
+    column: str = Field(min_length=1, max_length=300)
+    query: str = Field(default='', max_length=2000)
+    value: str = Field(default='', max_length=10000)
+
+@router.post('/search-attribute')
+async def search_attribute(request: AttributeRequest):
+    from ..attribute_rules import resolve_rules, column_rule, search
+    from ..tools.http import ToolHttpError
+    try:
+        rules = await resolve_rules(request.snapshotId, [r.model_dump(exclude_none=True) for r in request.selectedTemplates])
+        if not request.query.strip(): raise ValueError('Enter a search term.')
+        return await search(column_rule(rules, request.column), request.query)
+    except (CatalogError, ValueError) as exc: raise HTTPException(422, str(exc)) from exc
+    except ToolHttpError as exc: raise HTTPException(503, str(exc)) from exc
+
+@router.post('/validate-attribute')
+async def validate_attribute(request: AttributeRequest):
+    from ..attribute_rules import resolve_rules, column_rule, check_value
+    from ..tools.http import ToolHttpError
+    try:
+        rules = await resolve_rules(request.snapshotId, [r.model_dump(exclude_none=True) for r in request.selectedTemplates])
+        return await check_value(column_rule(rules, request.column), request.value)
+    except (CatalogError, ValueError, ToolHttpError) as exc: raise HTTPException(422, str(exc)) from exc

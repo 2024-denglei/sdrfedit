@@ -2,7 +2,6 @@ import { templateFieldError } from '../models/wizard';
 import type { ProtocolChoice, ProtocolField, ProtocolValue, WizardState, WizardModification } from '../models/wizard';
 import type { TemplateColumn } from '../models/template';
 import { genericTemplateColumns, templateFieldValue } from './template-fields';
-import { isValidMassTolerance, normalizeMassTolerance } from './mass-tolerance';
 
 export const PROTOCOL_COLUMNS = {
   instrument: 'comment[instrument]',
@@ -12,23 +11,9 @@ export const PROTOCOL_COLUMNS = {
   fragmentMassTolerance: 'comment[fragment mass tolerance]',
 } as const;
 
-// Wizard completion policy; the resolved template schema remains unchanged.
-const REQUIRED_PROTOCOL_PARAMETERS = new Set<string>([PROTOCOL_COLUMNS.modifications]);
-const RECOMMENDED_PROTOCOL_PARAMETERS = new Set<string>([
-  PROTOCOL_COLUMNS.precursorMassTolerance,
-  PROTOCOL_COLUMNS.fragmentMassTolerance,
-]);
-
-function protocolRequirement(column: TemplateColumn): TemplateColumn['requirement'] {
-  if (REQUIRED_PROTOCOL_PARAMETERS.has(column.name)) return 'required';
-  if (RECOMMENDED_PROTOCOL_PARAMETERS.has(column.name)) return 'recommended';
-  return column.requirement;
-}
-
 export function protocolColumns(state: WizardState): TemplateColumn[] {
   const generic = new Set(genericTemplateColumns(state).map(c => c.name));
-  return (state.effectiveColumns || []).filter(c => generic.has(c.name) || Object.values(PROTOCOL_COLUMNS).some(name => name === c.name))
-    .map(column => ({ ...column, requirement: protocolRequirement(column) }));
+  return (state.effectiveColumns || []).filter(c => generic.has(c.name) || Object.values(PROTOCOL_COLUMNS).some(name => name === c.name));
 }
 
 export function legacyProtocolValue(state: WizardState, name: string): ProtocolValue {
@@ -88,21 +73,21 @@ export function protocolValueLabel(value: ProtocolValue): string {
 
 export function protocolValueError(column: TemplateColumn, value: ProtocolValue | undefined): string {
   if (value === undefined || value === '' || (Array.isArray(value) && !value.length)) return 'Add a value.';
-  if (column.name === PROTOCOL_COLUMNS.instrument) return !Array.isArray(value) && typeof value === 'object' && 'label' in value && value.label.trim() && /^MS:\d{7}$/.test(value.id) ? '' : 'Select an instrument with a valid MS accession (MS: followed by 7 digits).';
-  if (column.name === PROTOCOL_COLUMNS.cleavageAgent) return !Array.isArray(value) && typeof value === 'object' && 'msAccession' in value ? '' : 'Select a cleavage agent.';
+  if (typeof value === 'string') return templateFieldError(column, value);
+  if (column.name === PROTOCOL_COLUMNS.instrument) return !Array.isArray(value) && 'label' in value && value.label.trim() && value.id.trim() ? '' : 'Select an instrument with a name and accession.';
+  if (column.name === PROTOCOL_COLUMNS.cleavageAgent) return !Array.isArray(value) && 'msAccession' in value && value.name.trim() && value.msAccession.trim() ? '' : 'Select a cleavage agent.';
   if (column.name === PROTOCOL_COLUMNS.modifications) return Array.isArray(value) && value.every(m => m.name.trim() && m.targetAminoAcids.trim() && ['fixed', 'variable'].includes(m.type)) ? '' : 'Complete each modification.';
-  if (column.name === PROTOCOL_COLUMNS.precursorMassTolerance || column.name === PROTOCOL_COLUMNS.fragmentMassTolerance) return isValidMassTolerance(value) ? '' : 'Enter a positive number with ppm, Da, or mmu, or not available.';
   return typeof value === 'string' ? templateFieldError(column, value) : 'Enter a text value.';
 }
 
 export function protocolFieldError(state: WizardState, column: TemplateColumn): string {
   const field = protocolField(state, column.name);
-  if (!field.choices.length) return protocolRequirement(column) === 'required' ? 'This field is required.' : '';
+  if (!field.choices.length) return column.requirement === 'required' ? 'This field is required.' : '';
   if (field.choices.some(c => protocolValueError(column, c.value))) return 'Correct invalid values.';
   const missing = state.dataFiles.filter(f => !protocolChoiceForFile(field, f.fileName)).length;
   if (!missing) return '';
   // Unknown non-required cells export as not available; respect the template's permission.
-  if (protocolRequirement(column) !== 'required' && !templateFieldError(column, 'not available')) return '';
+  if (column.requirement !== 'required' && !templateFieldError(column, 'not available')) return '';
   return `${missing} raw files still need a value.`;
 }
 
@@ -120,7 +105,6 @@ export function serializeProtocolValue(value: ProtocolValue | undefined, modific
 
 export function protocolOutputValue(state: WizardState, name: string, fileName: string, index = 0): string {
   const value = protocolValueForFile(state, name, fileName);
-  if (typeof value === 'string' && (name === PROTOCOL_COLUMNS.precursorMassTolerance || name === PROTOCOL_COLUMNS.fragmentMassTolerance)) return normalizeMassTolerance(value);
   return serializeProtocolValue(value, index);
 }
 

@@ -15,6 +15,14 @@ class ToolHttpError(RuntimeError):
     """Raised when an upstream service fails in a way the agent should see."""
 
 
+class UpstreamNotFound(ToolHttpError):
+    pass
+
+
+class UpstreamTimeout(ToolHttpError):
+    pass
+
+
 def retry_request(function):
     @wraps(function)
     async def wrapped(*args, **kwargs):
@@ -23,6 +31,8 @@ def retry_request(function):
                 return await function(*args, **kwargs)
             except (httpx.TransportError, RetryableHttpError) as error:
                 if attempt == 2:
+                    if isinstance(error, httpx.TimeoutException):
+                        raise UpstreamTimeout("Upstream timed out after three attempts.") from error
                     raise ToolHttpError(f"Upstream temporarily unavailable: {error}") from error
                 await asyncio.sleep(0.5 * (2 ** attempt))
     return wrapped
@@ -39,7 +49,7 @@ async def get_json(url: str, *, params: dict[str, Any] | None = None, timeout: f
         if response.status_code == 429 or response.status_code >= 500:
             raise RetryableHttpError(f"HTTP {response.status_code} for {url}")
         if response.status_code == 404:
-            raise ToolHttpError(f"Not found: {url}")
+            raise UpstreamNotFound(f"Not found: {url}")
         if response.status_code >= 400:
             raise ToolHttpError(f"Request failed ({response.status_code}) for {url}: {response.text[:200]}")
         try:

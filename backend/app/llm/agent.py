@@ -161,7 +161,19 @@ async def run_agent(request: ChatRequest) -> AsyncGenerator[AgentEvent, None]:
     store = get_session_store()
     from ..tools.templates import active_snapshot
     active_snapshot.set(request.wizardState.templateSnapshotId if request.wizardState else None)
+    from ..attribute_rules import active_rules, resolve_rules, gate_actions
+    active_rules.set(None)
     focus_step = resolve_focus_step(request)
+    # Setup selects or repairs templates, so an incomplete selection is expected.
+    # SetupGate still checks proposed template names/layers against the pinned
+    # catalogue; the step gate defers attribute writes to their owning step.
+    if focus_step != "setup" and request.wizardState and request.wizardState.templateSnapshotId:
+        try:
+            refs = [ref.model_dump() if hasattr(ref, 'model_dump') else ref for ref in request.wizardState.selectedTemplates]
+            active_rules.set(await resolve_rules(request.wizardState.templateSnapshotId, refs))
+        except Exception as error:
+            yield AgentEvent.error(f'Template rules unavailable: {error}. Reload the template selection before requesting recommendations.')
+            return
     skill = _resolve_skill(request)
 
     # Collected as parts and joined into ONE system message below -- some
@@ -355,6 +367,9 @@ async def run_agent(request: ChatRequest) -> AsyncGenerator[AgentEvent, None]:
                         verified_labels,
                     )
                     rejected.extend(gate_rejected)
+                    # Missing template context must not bypass attribute validation.
+                    actions, rule_rejected = await gate_actions(actions, active_rules.get() or {})
+                    rejected.extend(rule_rejected)
                     round_rejected = round_rejected or bool(rejected or deferred)
                     if request.executionMode == "auto":
                         automation_report = parse_automation_report(call.arguments, rejected + deferred)
@@ -547,8 +562,8 @@ def _propose_feedback(
             feedback["recovery"] = (
                 'To import verified file names, use replaceWithUnassignedFileNames with '
                 'argsJson \'[["exact1.raw", "exact2.raw"]]\'. Include existing unassigned '
-                'names to retain. Propose the import before applyRunsFilesPlan; the user '
-                'must apply the import first. Do not guess operation names. Accepted '
+                'names to retain. Propose the import before applyRunsFilesPlan. The wizard '
+                'processes the import first in automatic mode. Do not guess operation names. Accepted '
                 'plans still require their files to be imported before application.'
             )
     return feedback
@@ -603,22 +618,21 @@ def _record_verified_terms(
 
 
 def _column_ontologies(snapshot: Any, column: str) -> list[str] | None:
-    """Ontologies for a column from the wizard snapshot, else COLUMN_ONTOLOGIES.
+    """Read resolved rules; snapshot metadata is only a preliminary proposal check.
 
-    Returns None when the column is not ontology-backed (free text / pattern).
+    The authoritative gate rejects attribute writes without resolved YAML rules.
+    Never infer a field's ontology from a hard-coded column mapping.
     """
+    from ..attribute_rules import active_rules, allowed_ontologies
+    rules = active_rules.get()
+    if rules is not None:
+        definition = rules.get(column)
+        return allowed_ontologies(definition) if definition else None
     if snapshot is not None:
         for item in snapshot.characteristicColumns or []:
-            if isinstance(item, str):
-                if item != column:
-                    continue
-                return ontology.COLUMN_ONTOLOGIES.get(ontology.column_key(column))
-            if item.name != column:
-                continue
-            if item.ontologies:
+            if not isinstance(item, str) and item.name == column:
                 return [str(prefix).strip().lower() for prefix in item.ontologies if str(prefix).strip()]
-            return ontology.COLUMN_ONTOLOGIES.get(ontology.column_key(column))
-    return ontology.COLUMN_ONTOLOGIES.get(ontology.column_key(column))
+    return None
 
 
 def _gate_characteristic_draft(

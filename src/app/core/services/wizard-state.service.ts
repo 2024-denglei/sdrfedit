@@ -1,3 +1,4 @@
+import { newWizardId } from '../utils/wizard-id';
 import { PROTOCOL_COLUMNS, protocolColumns, protocolFieldError } from '../utils/protocol-fields';
 import type { ProtocolField } from '../models/wizard';
 /**
@@ -67,7 +68,6 @@ import {
   parseFractionTechFromName,
   pruneChannelsToSamples,
 } from '../models/wizard';
-import { isValidMassTolerance } from '../utils/mass-tolerance';
 import { TemplateService } from './template.service';
 
 const RESERVED_VALUE_PATTERN = /^(not available|not applicable|normal|anonymized|pooled)$/i;
@@ -76,10 +76,10 @@ function syncLegacyFieldsFromChoices(state: WizardState): WizardState {
   const choices = state.characteristicChoices || {};
   let next = { ...state };
 
-  const first = (col: string): CharacteristicChoice | undefined =>
-    (choices[col] || [])[0];
+  const shared = (col: string): CharacteristicChoice | undefined =>
+    choices[col]?.length === 1 ? choices[col][0] : undefined;
 
-  const organism = first('characteristics[organism]');
+  const organism = shared('characteristics[organism]');
   next.organism = organism
     ? organism.ontologyTerm || {
         id: organism.value,
@@ -88,31 +88,26 @@ function syncLegacyFieldsFromChoices(state: WizardState): WizardState {
       }
     : null;
 
-  const disease = first('characteristics[disease]');
+  const disease = shared('characteristics[disease]');
   next.disease = disease
     ? disease.ontologyTerm || disease.value
     : null;
 
-  const part = first('characteristics[organism part]');
+  const part = shared('characteristics[organism part]');
   next.organismPart = part ? part.ontologyTerm || part.value : null;
 
-  const sex = first('characteristics[sex]');
-  if (sex && (sex.value === 'male' || sex.value === 'female' || sex.value === 'not available')) {
-    next.defaultSex = sex.value;
-  } else if (!(choices['characteristics[sex]'] || []).length) {
-    next.defaultSex = null;
-  }
+  next.defaultSex = shared('characteristics[sex]')?.value || null;
 
-  const age = first('characteristics[age]');
+  const age = shared('characteristics[age]');
   next.defaultAge = age?.value || '';
 
-  const cell = first('characteristics[cell line]');
+  const cell = shared('characteristics[cell line]');
   next.defaultCellLine = cell?.value || '';
 
-  const strain = first('characteristics[strain/breed]');
+  const strain = shared('characteristics[strain/breed]');
   next.strainBreed = strain?.value || '';
 
-  const stage = first('characteristics[developmental stage]');
+  const stage = shared('characteristics[developmental stage]');
   next.developmentalStage = stage?.value || '';
 
   let dynamic = [...next.dynamicColumnDefaults];
@@ -124,7 +119,7 @@ function syncLegacyFieldsFromChoices(state: WizardState): WizardState {
         list[0].value,
         list[0].ontologyTerm
       );
-    } else if (list.length === 0) {
+    } else {
       dynamic = dynamic.filter(d => d.columnName !== columnName);
     }
   }
@@ -245,9 +240,7 @@ export class WizardStateService {
 
   readonly isStep5Valid = computed(() => {
     const state = this._state();
-    return protocolColumns(state).every(column => !protocolFieldError(state, column))
-      && (!!state.protocolFields?.[PROTOCOL_COLUMNS.precursorMassTolerance] || isValidMassTolerance(state.precursorMassTolerance))
-      && (!!state.protocolFields?.[PROTOCOL_COLUMNS.fragmentMassTolerance] || isValidMassTolerance(state.fragmentMassTolerance));
+    return protocolColumns(state).every(column => !protocolFieldError(state, column));
   });
 
   readonly isStep6Valid = computed(() => {
@@ -622,7 +615,7 @@ export class WizardStateService {
     );
   }
 
-  setDefaultSex(sex: 'male' | 'female' | 'not available'): void {
+  setDefaultSex(sex: string): void {
     this.addCharacteristicChoice('characteristics[sex]', sex);
   }
 
@@ -764,8 +757,8 @@ export class WizardStateService {
       const characteristicChoices = inlineEditable && trimmed
         ? addCharacteristicChoiceToMap(s.characteristicChoices || {}, columnName, { value: trimmed })
         : s.characteristicChoices;
-      if (inlineEditable || trimmed) characteristicValues[columnName] = trimmed;
-      else delete characteristicValues[columnName];
+      // An explicit blank is distinct from a missing key (which inherits a shared value).
+      characteristicValues[columnName] = trimmed;
       sample.characteristicValues = characteristicValues;
       samples[sampleIndex] = sample;
       return { ...s, samples, characteristicChoices };
@@ -1182,7 +1175,7 @@ export class WizardStateService {
         ? (run.sampleIndices || []).map(i => ({ label: 'label free sample', role: 'sample', sampleIndex: i }))
         : run.channels.map(ch => ({ ...ch }));
       if (!channels.length) channels.push({ label: 'label free sample', role: 'empty' });
-      channels.forEach(ch => ch.mappingId = crypto.randomUUID());
+      channels.forEach(ch => ch.mappingId = newWizardId());
       return { ...s, msRuns: s.msRuns.map(r => r.id === runId ? { ...r, sampleMappingMode: 'rows' as const, channels } : r),
         dataFiles: s.dataFiles.map(f => {
           if (f.runId !== runId) return f;
@@ -1195,7 +1188,7 @@ export class WizardStateService {
   addLabelFreeRow(runId: string): void {
     this.ensureLabelFreeRows(runId);
     this._state.update(s => ({ ...s, msRuns: s.msRuns.map(r => r.id === runId && r.sampleMappingMode === 'rows'
-      ? { ...r, channels: [...r.channels, { mappingId: crypto.randomUUID(), label: 'label free sample', role: 'empty' as const }] } : r) }));
+      ? { ...r, channels: [...r.channels, { mappingId: newWizardId(), label: 'label free sample', role: 'empty' as const }] } : r) }));
   }
 
   removeLabelFreeRow(runId: string, mappingId: string): void {
@@ -1329,7 +1322,9 @@ export class WizardStateService {
     this._state.update(s => {
       const value = field.choices.find(c => c.id === field.allChoiceId)?.value ?? field.choices[0]?.value;
       const key = (Object.keys(PROTOCOL_COLUMNS) as Array<keyof typeof PROTOCOL_COLUMNS>).find(key => PROTOCOL_COLUMNS[key] === name);
-      const legacy = key ? { [key]: value ?? (key === 'modifications' ? [] : key === 'instrument' || key === 'cleavageAgent' ? null : '') }
+      const legacyValue = key === 'modifications' ? (Array.isArray(value) ? value : [])
+        : key === 'instrument' || key === 'cleavageAgent' ? (typeof value === 'object' ? value : null) : value;
+      const legacy = key ? { [key]: legacyValue ?? (key === 'modifications' ? [] : key === 'instrument' || key === 'cleavageAgent' ? null : '') }
         : { dynamicTemplateValues: { ...s.dynamicTemplateValues, [name]: typeof value === 'string' ? value : '' } };
       return { ...s, ...legacy, protocolFields: { ...s.protocolFields, [name]: structuredClone(field) } };
     });
@@ -1525,7 +1520,7 @@ export class WizardStateService {
   }
 
   /** Add filenames to the unassigned pool (no runId). */
-  addUnassignedFileNames(names: string[]): void {
+  addUnassignedFileNames(names: string[], fileUrls: Record<string, string> = {}): void {
     const cleaned = names.map(n => n.trim()).filter(Boolean);
     if (cleaned.length === 0) return;
     this._state.update(s => {
@@ -1534,11 +1529,17 @@ export class WizardStateService {
         const parsed = parseFractionTechFromName(fileName);
         return {
           fileName,
+          ...(Object.hasOwn(fileUrls, fileName) ? { downloadUrl: fileUrls[fileName] } : {}),
           fractionId: parsed.fractionId,
           technicalReplicate: parsed.technicalReplicate,
         };
       });
-      return { ...s, dataFiles: [...s.dataFiles, ...added] };
+      const retained = s.dataFiles.map(file => {
+        const name = file.fileName.trim();
+        return !file.downloadUrl && Object.hasOwn(fileUrls, name)
+          ? { ...file, downloadUrl: fileUrls[name] } : file;
+      });
+      return { ...s, dataFiles: [...retained, ...added] };
     });
   }
 
@@ -1552,7 +1553,7 @@ export class WizardStateService {
       }));
       const known = new Set(assigned.map(f => f.fileName.trim()));
       return { ...s, dataFiles: [...assigned, ...cleaned.filter(n => !known.has(n)).map(fileName => ({
-        ...previous.get(fileName), fileName, ...parseFractionTechFromName(fileName),
+        ...parseFractionTechFromName(fileName), ...previous.get(fileName), fileName,
         downloadUrl: fileUrls[fileName] || previous.get(fileName)?.downloadUrl,
       }))] };
     });
@@ -1970,6 +1971,19 @@ export class WizardStateService {
       }
       return { ...s, samples };
     });
+  }
+
+  toggleAiLock(name: string): void {
+    this._state.update(state => {
+      const locked = new Set(state.aiLockedFields || []);
+      if (locked.has(name)) locked.delete(name);
+      else locked.add(name);
+      return { ...state, aiLockedFields: [...locked] };
+    });
+  }
+
+  recordAnnotationChange(change: import('../utils/annotation-review').AnnotationChange): void {
+    this._state.update(state => ({ ...state, annotationChanges: [...(state.annotationChanges || []), change] }));
   }
 
   getState(): WizardState {

@@ -218,7 +218,7 @@ async def test_redirects_cannot_escape_pride_host():
 
 
 @pytest.mark.parametrize('mode,status', [('manual', 'complete'), ('auto', 'complete'), ('auto', 'partial'), ('auto', 'error')])
-async def test_tools_complete_real_agent_stream_without_blocking(store, monkeypatch, mode, status):
+async def test_tools_complete_real_agent_stream_without_blocking(store, monkeypatch, mode, status, protocol_yaml_snapshot):
     monkeypatch.setattr(adapter, 'get_json', AsyncMock(return_value=[entry('mqpar.xml')]))
     monkeypatch.setattr(adapter, 'extract_technical_metadata', AsyncMock(return_value=extracted(status)))
     class Client:
@@ -248,7 +248,7 @@ async def test_tools_complete_real_agent_stream_without_blocking(store, monkeypa
                 return
             yield StreamEvent(type='tool_calls', tool_calls=[ToolCall(str(self.turn), name, json.dumps(args))])
     monkeypatch.setattr(agent, 'LlmClient', Client)
-    request = ChatRequest(sessionId='s', accession=ACCESSION, focusStep='protocol', executionMode=mode,
+    request = ChatRequest(sessionId='s', accession=ACCESSION, focusStep='protocol', executionMode=mode, wizardState=protocol_yaml_snapshot,
                           messages=[{'role': 'user', 'content': 'My methods say 10 ppm; verify available technical files.'}])
     events = [event async for event in agent.run_agent(request)]
     assert events[-1]['type'] == 'done'

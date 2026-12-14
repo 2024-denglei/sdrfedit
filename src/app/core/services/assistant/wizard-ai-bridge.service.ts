@@ -1,5 +1,6 @@
+import { annotationChange, reviewField, MAPPINGS } from '../../utils/annotation-review';
 import { characteristicValueError } from '../../models/wizard';
-import { PROTOCOL_COLUMNS, protocolColumns, protocolField, protocolCompletionErrors } from '../../utils/protocol-fields';
+import { PROTOCOL_COLUMNS, protocolColumns, protocolField, protocolCompletionErrors, serializeProtocolValue } from '../../utils/protocol-fields';
 import { planProtocolValue } from '../../utils/protocol-actions';
 /**
  * Bridge between assistant suggestions and the wizard state.
@@ -120,7 +121,7 @@ export class WizardAiBridgeService {
       sampleCount: state.sampleCount,
       experimentDescription: state.experimentDescription || '',
       characteristicColumns: (state.characteristicColumns || []).filter(column =>
-        !isWizardSkippedCharacteristic(column.name) && getSpecialtyCharacteristicKey(column.name) !== 'material type'
+        !isWizardSkippedCharacteristic(column.name) && !['material type', 'sample name'].includes(getSpecialtyCharacteristicKey(column.name) || '')
       ).map(column => ({
         name: column.name,
         requirement: column.requirement || 'optional',
@@ -369,12 +370,63 @@ export class WizardAiBridgeService {
 
   // --------------------------------------------------------------------- apply
 
+  private async checkAttributeAction(op: string, args: unknown[], plan: ReturnType<WizardAiBridgeService['protocolActionPlan']>, signal?: AbortSignal): Promise<void> {
+    const state = this.wizardState.getState();
+    const pairs: Array<[string, string]> = [];
+    const addChoice = (column: string, value: string, term?: { id: string }) => pairs.push([column, term ? `NT=${value};AC=${term.id}` : value]);
+    if (plan) {
+      for (const choice of plan.field.choices) {
+        for (let i = 0; i < (Array.isArray(choice.value) ? choice.value.length : 1); i++) {
+          pairs.push([plan.name, serializeProtocolValue(choice.value, i)]);
+        }
+      }
+    } else if (op === 'applyCharacteristicDraft') {
+      const { column, choices } = asCharacteristicDraft(args);
+      for (const choice of choices) addChoice(column, choice.value, choice.ontologyTerm);
+    } else if (op === 'addCharacteristicChoice') {
+      addChoice(asString(args[0]), asString(args[1]), optionalOntologyTerm(args[2]));
+    } else if (op === 'setSampleCharacteristicValue' && args[2]) {
+      const column = asString(args[1]), value = asString(args[2]);
+      addChoice(column, value, this.wizardState.getChoices(column).find(c => c.value === value)?.ontologyTerm);
+    }
+    if (!state.templateSnapshotId) throw new WizardActionError('Resolve the current templates before applying attribute suggestions.');
+    for (const [column, value] of pairs) {
+      signal?.throwIfAborted();
+      const checked = await this.templates.checkAttribute(state.templateSnapshotId, state.selectedTemplates || [], column, value);
+      signal?.throwIfAborted();
+      if (checked.status !== 'valid') throw new WizardActionError(`${column}: ${checked.message || 'Value does not satisfy the current template.'}`);
+      if (this.wizardState.getState() !== state) throw new WizardActionError('The wizard changed during validation. Apply the suggestion again using the current values.');
+    }
+  }
+
   /** Validate and apply one approved action. Throws `WizardActionError` on bad input. */
   async applyAction(action: WizardAction, signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted();
     const args = validateActionArgs(action.op, action.args, this.wizardState.getState().sampleCount);
     this.validateCharacteristicAction(action.op, args);
     const protocolPlan = this.protocolActionPlan(action.op, args);
+    const initialState = this.wizardState.getState();
+    const field = reviewField(action.op, args, protocolPlan?.name);
+    const locked = initialState.aiLockedFields || [];
+    const structural = ['setTechnologyTemplate', 'setSampleTemplate', 'setSampleTemplates', 'setExperimentTemplates'].includes(action.op)
+      || (action.op === 'setSampleCount' && args[0] !== initialState.sampleCount);
+    const protectedField = locked.find(name => name === field || structural ||
+      (field === MAPPINGS && !name.startsWith('characteristics[') && action.op === 'replaceWithUnassignedFileNames'));
+    if (protectedField) throw new WizardActionError(`AI edits are locked for ${protectedField}. Unlock it in Review & Create before applying this change.`);
+    if (protocolPlan || ['applyCharacteristicDraft', 'addCharacteristicChoice', 'setSampleCharacteristicValue'].includes(action.op)) {
+      await this.checkAttributeAction(action.op, args, protocolPlan, signal);
+      signal?.throwIfAborted();
+      if (this.wizardState.getState() !== initialState) throw new WizardActionError('The wizard changed during validation. Apply the suggestion again.');
+    }
+    await this.executeAction(action, args, protocolPlan, signal);
+    if (field) {
+      const change = annotationChange(initialState, this.wizardState.getState(), field, action);
+      if (change) this.wizardState.recordAnnotationChange(change);
+    }
+  }
+
+  private async executeAction(action: WizardAction, args: unknown[],
+    protocolPlan: ReturnType<WizardAiBridgeService['protocolActionPlan']>, signal?: AbortSignal): Promise<void> {
     if (protocolPlan) {
       this.wizardState.setProtocolField(protocolPlan.name, protocolPlan.field);
       return;

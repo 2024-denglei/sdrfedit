@@ -71,20 +71,18 @@ curl http://localhost:8000/api/health
 }
 ```
 
-The frontend reads this endpoint and only shows the assistant panel when the
-backend is reachable and `llmConfigured` is true. Point the frontend at the
-backend with `assistantBaseUrl` in `src/environments/environment.ts`
-(default `http://localhost:8000`).
-
-The same local process also works with the official editor at
-https://sdrf.quantms.org/sdrf-editor.html: the browser calls `localhost:8000`
-from that HTTPS page. `CORS_ORIGINS` must include `https://sdrf.quantms.org`
-(already the default in `.env.example`). Add any other hosted origin you use.
+The editor checks the current site's `/api/health` by default. Angular's development
+server forwards API requests to the local backend. For a different backend,
+configure the public `assets/sdrf-config.js` file or set
+`window.__SDRF_ASSISTANT_URL__` before loading an embedded editor. Set
+`CORS_ORIGINS` to the actual frontend origins when serving across origins.
+See [Network and deployment](../docs/NETWORK_DEPLOYMENT.md).
 
 ## Configuration
 
-All settings come from `backend/.env` (see `.env.example`). Secrets never leave
-the server; the browser never sees a key.
+Application settings come from the environment and `backend/.env`. Set outbound
+proxy variables in the service environment. The optional native launcher
+`scripts/start-backend.sh` loads a host-specific network file. Keep API keys on the server.
 
 ### LLM
 
@@ -156,6 +154,19 @@ paste the relevant methods text instead (`POST /api/uploads/text`).
 | `POST /api/uploads/pdf` | Multipart `sessionId` + `file`. Parses with MinerU and registers the document. |
 | `POST /api/uploads/text` | Multipart `sessionId` + `text`. Registers pasted manuscript text. |
 | `GET /api/health` | Capability report. |
+| `GET /api/pride/{accession}/raw-files` | Returns RAW file names, counts and public locations. Send the chat's `X-Session-Id` to share the assistant's catalogue cache and in-flight requests. |
+
+The wizard uses this endpoint for **Fetch** and automatic PXD annotation.
+A successful project lookup can return zero RAW files. A missing project returns
+404, an upstream failure returns 502 and a timeout returns 504. Temporary errors
+are retried up to twice within the 50-second lookup deadline. The cache is local
+to each backend process and expires with the configured session TTL.
+
+During automatic annotation, the client verifies missing names against the
+catalogue before executing the grouping plan. It preserves existing files and
+inserts one import card for verified additions, even if the model omitted that
+card. A name mismatch blocks the batch before any files change. Manual Fetch
+adds missing names and keeps existing assignments.
 
 ### Wizard actions
 

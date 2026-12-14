@@ -7,6 +7,7 @@
 
 import {
   Component,
+  DestroyRef,
   Input,
   OnInit,
   inject,
@@ -20,6 +21,9 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { parseFileNameList } from '../../../core/utils/file-name-list';
 
+import { WizardAutoAnnotationService } from '../../../core/services/assistant/wizard-auto-annotation.service';
+import { AssistantApiService } from '../../../core/services/assistant/assistant-api.service';
+import { ChatHistoryService } from '../../../core/services/assistant/chat-history.service';
 import { WizardStateService } from '../../../core/services/wizard-state.service';
 import {
   fetchPrideRawFileNames,
@@ -29,6 +33,7 @@ import {
 import {
   LABEL_CONFIGS,
   groupSamplesByFactors,
+  fileIdentityError,
   WizardMsRun,
   WizardDataFile,
   WizardChannelAssignment,
@@ -112,17 +117,53 @@ const ACQUISITION: { id: AcquisitionMethod; label: string }[] = [
             </div>
           }
         </div>
+        @if (files().length) {
+          <div class="imported-files">
+            <div class="imported-files-heading"><strong>Raw files</strong><span>{{ files().length }} files</span></div>
+            <div class="imported-files-table">
+              <table aria-label="Imported raw files">
+                <thead><tr><th scope="col" class="file-number">#</th><th scope="col">File name</th></tr></thead>
+                <tbody>
+                  @for (file of importedFileRows(); track $index; let row = $index) {
+                    <tr><td class="file-number">{{ importedFileCurrentPage() * importedFilePageSize + row + 1 }}</td><td class="imported-file-name"><bdi>{{ file.fileName }}</bdi></td></tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+            @if (files().length > importedFilePageSize) {
+              <div class="imported-files-pagination">
+                <span aria-live="polite">{{ importedFileCurrentPage() * importedFilePageSize + 1 }}–{{ importedFileCurrentPage() * importedFilePageSize + importedFileRows().length }} of {{ files().length }}</span>
+                <button type="button" class="btn sm" aria-label="Previous files" [disabled]="importedFileCurrentPage() === 0" (click)="importedFilePage.set(importedFileCurrentPage() - 1)">←</button>
+                <button type="button" class="btn sm" aria-label="Next files" [disabled]="(importedFileCurrentPage() + 1) * importedFilePageSize >= files().length" (click)="importedFilePage.set(importedFileCurrentPage() + 1)">→</button>
+              </div>
+            }
+          </div>
+        }
+        @if (autoAnnotation.active()) {
+          <div class="toast import-status" role="status">{{ autoAnnotation.progress() }}</div>
+        } @else if (statusMsg()) {
+          <div class="toast import-status" [class.err]="statusError()" role="status">{{ statusMsg() }}</div>
+        }
         </div>
       </section>
-
-      @if (statusMsg()) {
-        <div class="toast" [class.err]="statusError()">{{ statusMsg() }}</div>
-      }
 
       <section class="question-region" aria-labelledby="grouping-question">
         <header class="question-header"><span class="question-number" aria-hidden="true">2</span><div class="question-heading"><h3 id="grouping-question">How would you like to group samples to map their metadata to raw files?</h3></div></header>
         <div class="question-body">
-          <label class="grouping-label">Grouping method <select class="input" [ngModel]="groupingMode()" (ngModelChange)="changeGroupingMode($event)"><option value="all">All samples</option><option value="factors">Study factors</option><option value="custom">Custom groups</option></select></label>
+          <label class="grouping-label">Grouping method <select class="input" aria-describedby="grouping-hint" [ngModel]="groupingMode()" (ngModelChange)="changeGroupingMode($event)"><option value="factors">Study factors</option><option value="all">Single group</option><option value="custom">Custom groups</option></select></label>
+          <p id="grouping-hint" class="grouping-hint" aria-live="polite">
+            @switch (groupingMode()) {
+              @case ('factors') {
+                @if (sampleGroupingFactors().length) {
+                  Select factors below to group samples with the same values. Then assign raw files within each group.
+                } @else {
+                  No sample-level study factors are defined. Add them in Samples &amp; Groups, or choose Single group.
+                }
+              }
+              @case ('all') { Keep all samples in one group, then assign raw files to individual samples or pools below. }
+              @case ('custom') { Name each group and select its samples. Then apply your groups to start assigning raw files. }
+            }
+          </p>
           @if (groupingMode() === 'factors') {
             <div class="group-members" role="group" aria-label="Factors defining groups">
               @for (factor of sampleGroupingFactors(); track factor.name) { <label><input type="checkbox" [checked]="groupingFactors().includes(factor.name)" (change)="toggleGroupingFactor(factor.name, $any($event.target).checked)" /> {{ factor.name }}</label> }
@@ -522,12 +563,24 @@ const ACQUISITION: { id: AcquisitionMethod; label: string }[] = [
     .import-tab { border: none; background: none; padding: 10px 14px; font-size: 13px; font-weight: 600; color: var(--muted); cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; }
     .import-tab.on { color: var(--accent); border-bottom-color: var(--accent); }
     .import-body { padding: 14px 16px; }
+    .imported-files { margin-top: 16px; min-width: 0; }
+    .imported-files-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; font-size: 12px; }
+    .imported-files-heading span { color: var(--muted); }
+    .imported-files-table { overflow: hidden; border: 1px solid var(--line); border-radius: 8px; }
+    .imported-files table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 12px; }
+    .imported-files th, .imported-files td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--line); }
+    .imported-files th { background: var(--wash); color: var(--muted); font-weight: 600; }
+    .imported-files tr:last-child td { border-bottom: 0; }
+    .imported-files .file-number { width: 36px; color: var(--muted); }
+    .imported-file-name { overflow-wrap: anywhere; }
+    .imported-files-pagination { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 10px; color: var(--muted); font-size: 12px; }
     .drawer { margin-bottom: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--wash); }
     .more-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
     .more-grid label, .lbl { font-size: 11px; font-weight: 600; color: var(--muted); display: flex; flex-direction: column; gap: 6px; }
     .hint { margin: 10px 0 0; font-size: 12px; color: var(--muted); }
     .toast { margin-bottom: 10px; padding: 8px 12px; border-radius: 8px; background: #ecfdf5; color: #166534; font-size: 12px; border: 1px solid #a7f3d0; }
     .toast.err { background: #fef2f2; color: #991b1b; border-color: #fecaca; }
+    .import-status { margin-top: 12px; }
 
     .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
     .row.gap { margin-top: 8px; }
@@ -640,6 +693,7 @@ const ACQUISITION: { id: AcquisitionMethod; label: string }[] = [
     .group-members { max-height: 180px; overflow-y: auto; }
     .custom-group { padding: 12px; margin-top: 12px; background: #f4f7fb; border-radius: 8px; }
     .grouping-label { display: flex; align-items: center; gap: 12px; font-size: 13px; }
+    .grouping-hint { margin: 10px 0 14px; color: var(--muted); font-size: 12px; line-height: 1.6; }
     @media(max-width: 600px) { .channel-row { flex-wrap: wrap; } .channel-row .sample-dd { flex-basis: 100%; } }
     .sample-dd { position: relative; flex: 1; min-width: 0; z-index: 1; }
     .sample-dd.open { z-index: 30; }
@@ -799,6 +853,10 @@ export class RunsFilesComponent implements OnInit {
   @Input() aiEnabled = false;
 
   readonly wizardState = inject(WizardStateService);
+  readonly autoAnnotation = inject(WizardAutoAnnotationService);
+  private readonly api = inject(AssistantApiService);
+  private readonly history = inject(ChatHistoryService);
+  private readonly destroyRef = inject(DestroyRef);
   readonly state = this.wizardState.state;
   readonly acquisition = ACQUISITION;
 
@@ -806,7 +864,7 @@ export class RunsFilesComponent implements OnInit {
   readonly importTab = signal<ImportTab>('pxd');
   readonly showMore = signal(false);
 
-  readonly pxdInput = signal('');
+  readonly pxdInput = signal(this.state().projectAccession || '');
   readonly pxdLoading = signal(false);
   readonly pasteText = signal('');
   readonly statusMsg = signal('');
@@ -841,6 +899,10 @@ export class RunsFilesComponent implements OnInit {
 
   readonly msRuns = computed(() => this.state().msRuns || []);
   readonly files = computed(() => this.state().dataFiles);
+  readonly importedFilePageSize = 6;
+  readonly importedFilePage = signal(0);
+  readonly importedFileCurrentPage = computed(() => Math.min(this.importedFilePage(), Math.max(0, Math.ceil(this.files().length / this.importedFilePageSize) - 1)));
+  readonly importedFileRows = computed(() => this.files().slice(this.importedFileCurrentPage() * this.importedFilePageSize, (this.importedFileCurrentPage() + 1) * this.importedFilePageSize));
   readonly kits = computed(() => LABEL_CONFIGS);
 
   readonly unassignedIndices = computed(() =>
@@ -966,7 +1028,7 @@ export class RunsFilesComponent implements OnInit {
   }
 
   /** All experiment samples are available for channel mapping. */
-  readonly groupingMode = signal('all');
+  readonly groupingMode = signal('factors');
   readonly groupingFactors = signal<string[]>([]);
   toggleGroupingFactor(name: string, checked: boolean): void { this.groupingFactors.update(names => checked ? [...new Set([...names, name])] : names.filter(n => n !== name)); this.groupingError.set(''); this.syncGroupingIfSafe(); }
   changeGroupingMode(mode: string): void { this.groupingMode.set(mode); this.syncGroupingIfSafe(); }
@@ -1352,6 +1414,7 @@ export class RunsFilesComponent implements OnInit {
   }
 
   async fetchFromPxd(): Promise<void> {
+    if (this.pxdLoading()) return;
     const accession = normalizePxdAccession(this.pxdInput());
     this.pxdInput.set(accession);
     if (!isValidPxdAccession(accession)) {
@@ -1359,17 +1422,32 @@ export class RunsFilesComponent implements OnInit {
       this.statusMsg.set('Enter a valid PXD accession.');
       return;
     }
+    const controller = new AbortController();
+    const unregister = this.destroyRef.onDestroy(() => controller.abort());
+    const sessionId = this.history.active()?.backendSessionId;
+    const files = this.files();
     this.pxdLoading.set(true);
     this.statusError.set(false);
     try {
-      const { fileNames, fileUrls } = await fetchPrideRawFileNames(accession);
-      this.wizardState.replaceWithUnassignedFileNames(fileNames, fileUrls);
+      const { fileNames, fileUrls } = await fetchPrideRawFileNames(accession, {
+        baseUrl: this.api.baseUrl, sessionId, signal: controller.signal,
+        onProgress: message => this.statusMsg.set(message),
+      });
+      if (controller.signal.aborted) return;
+      if (this.autoAnnotation.active() || sessionId !== this.history.active()?.backendSessionId || files !== this.files()
+        || accession !== normalizePxdAccession(this.pxdInput())) {
+        throw new Error('The file list or project changed. Fetch again to use the latest values.');
+      }
+      this.wizardState.addUnassignedFileNames(fileNames, fileUrls);
+      this.wizardState.setProjectAccession(accession);
       this.pasteText.set(fileNames.join('\n'));
-      this.statusMsg.set(`${fileNames.length} files loaded into the pool.`);
+      const added = this.files().length - files.length;
+      this.statusMsg.set(`${accession} · ${fileNames.length} RAW files found, ${added} added. Existing files and groups kept.`);
     } catch (err) {
       this.statusError.set(true);
       this.statusMsg.set(err instanceof Error ? err.message : String(err));
     } finally {
+      unregister();
       this.pxdLoading.set(false);
     }
   }
@@ -1442,6 +1520,8 @@ export class RunsFilesComponent implements OnInit {
   }
 
   validationHint(): string {
+    const identityError = fileIdentityError(this.files());
+    if (identityError) return identityError;
     if (!this.wizardState.isStep4Valid()) {
       return 'Each run needs at least one bound channel.';
     }

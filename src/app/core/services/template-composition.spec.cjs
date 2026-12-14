@@ -46,6 +46,8 @@ const snapshot = { snapshotId, commitSha: 'a'.repeat(40), fetchedAt: '2026-09-24
 function setup() {
   templateService = new TemplateService();
   templateService.install(snapshot);
+  // Adapter tests isolate transport; dedicated tests below exercise rejection and races.
+  templateService.checkAttribute = async () => ({status:'valid',warnings:[]});
   return templateService;
 }
 
@@ -521,6 +523,7 @@ function assistantFixture() {
     { name: 'experiment-addon', version: '1.0.0', layer: 'experiment', columns: [] },
   ] });
   wizardService = new WizardStateService();
+  wizardService._state.update(s=>({...s,templateSnapshotId:snapshotId,selectedTemplates:[{name:'new-platform',version:'2.0.0'}]}));
   // Template resolution is covered above; these tests exercise the assistant adapter.
   wizardService.refreshCharacteristicColumns = async () => {};
   return { wizard: wizardService, bridge: new WizardAiBridgeService() };
@@ -558,6 +561,7 @@ test('ordinary assistant turns include manual sample assignments and per-file po
 test('assistant edits only template-provided protocol fields with the same validation as the wizard', async () => {
   const { wizard, bridge } = assistantFixture();
   const state = createEmptyWizardState();
+  state.templateSnapshotId=snapshotId;state.selectedTemplates=[{name:'new-platform',version:'2.0.0'}];
   state.effectiveColumns = [{ name: 'comment[assay]', requirement: 'required',
     validators: [{ validatorName: 'values', params: { values: ['A', 'B'] } }] }];
   wizard.hydrate(state);
@@ -654,6 +658,28 @@ test('biological replicate trace failures do not mutate samples and corrected va
   assert.deepEqual(Array.from(wizard.getState().samples,s=>s.sourceName),state.samples.map(s=>s.sourceName));
 });
 
+test('PRIDE imports retain existing assignments and unassigned metadata on repeat', async () => {
+  const {wizard,bridge}=assistantFixture();
+  const {verifiedPrideActions}=load('src/app/core/utils/pride-import.ts');
+  const url='https://example.org/a.raw';
+  wizard.setDataFiles([{fileName:'kept.raw',fractionId:5,technicalReplicate:3},
+    {fileName:'a.raw',runId:'mapped',fractionId:2,technicalReplicate:4}]);
+  wizard.addUnassignedFileNames(['a.raw','b.raw'],{'a.raw':url});
+  wizard.addUnassignedFileNames(['a.raw','b.raw'],{'a.raw':url});
+  const before=structuredClone(wizard.getState().dataFiles);
+  assert.equal(before.length,3);
+  assert.equal(before[1].downloadUrl,url);
+  const [card]=await verifiedPrideActions([{op:'replaceWithUnassignedFileNames',args:[['c.raw']]}],
+    before,async()=>({accession:'PXD000070',fileNames:['c.raw'],fileUrls:{}}));
+  await bridge.applyAction(card);
+  const files=wizard.getState().dataFiles;
+  assert.equal(files.length,4);
+  for (const old of before) {
+    const actual=files.find(f=>f.fileName===old.fileName);
+    for (const key of Object.keys(old)) assert.equal(actual[key],old[key]);
+  }
+});
+
 test('automatic Runs & Files applies import before dependent plan and preserves download URLs', async () => {
   const { wizard, bridge } = assistantFixture();
   const { runAutoAnnotation } = load('src/app/core/utils/auto-annotation.ts');
@@ -670,7 +696,11 @@ test('automatic Runs & Files applies import before dependent plan and preserves 
     channels:[{label:'label free sample',sourceName:'sample_1'}],
     files:names.slice(i*3,i*3+3).map((fileName,j)=>({fileName,fractionId:1,technicalReplicate:j+1}))}))};
   const make = (op,args) => ({id:op,status:'pending',action:{op,args,step:'runs-files'}});
-  const cards = [make('applyRunsFilesPlan',[plan]),make('replaceWithUnassignedFileNames',[names,urls])];
+  // The assistant omitted the import. Exercise the same preparation and replay as the UI.
+  const {verifiedPrideActions}=load('src/app/core/utils/pride-import.ts');
+  const actions=await verifiedPrideActions([make('applyRunsFilesPlan',[plan]).action],state.dataFiles,
+    async()=>({accession:'PXD000070',fileNames:names,fileUrls:urls}));
+  const cards=actions.map(action=>make(action.op,action.args));
   const applied = [], visited = [];
   const outcome = await runAutoAnnotation({
     snapshot:()=>structuredClone(wizard.getState()),restore:s=>wizard.hydrate(s),
@@ -686,12 +716,73 @@ test('automatic Runs & Files applies import before dependent plan and preserves 
   assert.equal(wizard.getState().dataFiles.length,6);
   const table = new WizardGeneratorService().generate(wizard.getState());
   assert.equal(table.columns.find(c=>c.name==='assay name').value,names[0]);
-  assert.equal(table.columns.find(c=>c.name==='comment[data file]').value,urls[names[0]]);
+  assert.equal(table.columns.find(c=>c.name==='comment[data file]').value,names[0]);
+  const uri = table.columns.find(c=>c.name==='comment[file uri]');
+  assert.equal(uri.value,urls[names[0]]);
+  names.forEach((name, index) => {
+    assert.equal(getValueForSample(table.columns.find(c=>c.name==='comment[data file]'), index + 1), name);
+    assert.equal(getValueForSample(uri, index + 1), urls[name]);
+  });
   // Re-importing names must not discard stored locations or assigned mappings.
   wizard.replaceWithUnassignedFileNames(names);
   assert.equal(wizard.getState().dataFiles[0].downloadUrl,urls[names[0]]);
   wizard.updateDataFile(0,{fileName:'renamed.raw'});
   assert.equal(wizard.getState().dataFiles[0].downloadUrl,undefined);
+});
+
+test('file names and complete URIs stay aligned across multiplex channels and missing locations', () => {
+  setup();
+  const state = createEmptyWizardState();
+  state.samples = [1,2].map(index => ({...state.samples[0], index, sourceName:`sample_${index}`}));
+  state.msRuns = [{id:'plex',name:'TMT run',labelConfigId:'tmt2',channels:[
+    {label:'TMT126',role:'sample',sampleIndex:1}, {label:'TMT127',role:'sample',sampleIndex:2},
+  ]}];
+  const url = 'https://repository.example/raw/fraction_1.raw?download=1&token=exact%2Bvalue';
+  state.dataFiles = [{fileName:'fraction_1.raw',runId:'plex',fractionId:1,downloadUrl:url},
+    {fileName:'fraction_2.raw',runId:'plex',fractionId:2}];
+  state.templateSnapshotId = snapshotId;
+  state.leafTemplateRefs = [{name:'new-platform',version:'2.0.0'}];
+  state.effectiveColumns = ['source name','assay name','comment[label]','comment[data file]', 'comment[file uri]']
+    .map(name=>({name,requirement:name==='comment[file uri]'?'optional':'required'}));
+  // Stale generic defaults must not replace the exact per-file locations.
+  state.dynamicTemplateValues = {'comment[data file]':'https://wrong.example/all.raw', 'comment[file uri]':'https://wrong.example/all.raw'};
+  const table = new WizardGeneratorService().generate(state);
+  const values = name => [1,2,3,4].map(row=>getValueForSample(table.columns.find(c=>c.name===name),row));
+  assert.equal(table.sampleCount,4);
+  assert.deepEqual(values('assay name'),['fraction_1.raw','fraction_1.raw','fraction_2.raw','fraction_2.raw']);
+  assert.deepEqual(values('comment[data file]'),['fraction_1.raw','fraction_1.raw','fraction_2.raw','fraction_2.raw']);
+  assert.deepEqual(values('comment[file uri]'),[url,url,'not available','not available']);
+  assert.equal(table.columns.filter(c=>c.name==='comment[file uri]').length,1);
+  assert.deepEqual(Array.from(table.columns,c=>c.columnPosition),Array.from(table.columns,(_,i)=>i));
+});
+
+test('filename-only inputs omit optional file URIs and required missing URIs use not available', () => {
+  setup();
+  const state = createEmptyWizardState();
+  state.msRuns = [];
+  state.dataFiles = [{fileName:'local.raw',sampleIndex:1}];
+  state.templateSnapshotId = snapshotId;
+  state.leafTemplateRefs = [{name:'new-platform',version:'2.0.0'}];
+  state.effectiveColumns = [{name:'comment[data file]',requirement:'required'}, {name:'comment[file uri]',requirement:'optional'}];
+  let table = new WizardGeneratorService().generate(state);
+  assert.equal(table.columns.find(c=>c.name==='comment[data file]').value,'local.raw');
+  assert(!table.columns.some(c=>c.name==='comment[file uri]'));
+  state.effectiveColumns[1].requirement='required';
+  table = new WizardGeneratorService().generate(state);
+  assert.equal(table.columns.find(c=>c.name==='comment[file uri]').value,'not available');
+});
+
+test('legacy URL and local-path inputs export basenames while preserving exact download URLs', () => {
+  setup();
+  const state = createEmptyWizardState();
+  const url = 'https://repository.example/raw/sample%20one.raw?download=1#file';
+  state.msRuns = [];
+  state.dataFiles = [{fileName:url,sampleIndex:1}, {fileName:'C:\\raw\\local.raw',sampleIndex:1},
+    {fileName:'/data/acquisition.d/',sampleIndex:1}];
+  const table = new WizardGeneratorService().generate(state);
+  const values = name => [1,2,3].map(row=>getValueForSample(table.columns.find(c=>c.name===name),row));
+  assert.deepEqual(values('comment[data file]'),['sample one.raw','local.raw','acquisition.d']);
+  assert.deepEqual(values('comment[file uri]'),[url,'not available','not available']);
 });
 
 test('entering Runs & Files finishes initialization before automatic request fingerprint', async () => {
@@ -851,6 +942,7 @@ const { getValueForSample } = load('src/app/core/models/sdrf-column.ts');
 function protocolFixture() {
   setup();
   const wizard = new WizardStateService(), state = createEmptyWizardState();
+  state.templateSnapshotId=snapshotId;state.selectedTemplates=[{name:'new-platform',version:'2.0.0'}];state.leafTemplateRefs=state.selectedTemplates;
   state.effectiveColumns = [
     { name: 'comment[instrument]', requirement: 'required' },
     { name: 'comment[precursor mass tolerance]', requirement: 'recommended' },
@@ -916,14 +1008,14 @@ test('protocol: legacy drafts, hydration and explicit global setters stay compat
   assert.equal(protocol.protocolValueForFile(restored.getState(), name, 'c.raw').label, 'Q Exactive');
 });
 
-test('protocol: recommended tolerances allow omission but reject invalid or partial assignments', () => {
+test('protocol: recommended tolerances allow omission, require assignments and defer format to the backend', () => {
   const wizard = protocolFixture();
   wizard.setInstrument(instrumentA.value);
   assert.equal(wizard.isStep5Valid(), true);
   wizard.setProtocolField(protocol.PROTOCOL_COLUMNS.precursorMassTolerance, { choices:[{id:'x',value:'10 ppm'}], assignments:{'a.raw':'x'} });
   assert.equal(wizard.isStep5Valid(), false);
   wizard.setProtocolField(protocol.PROTOCOL_COLUMNS.precursorMassTolerance, { choices:[{id:'x',value:'10'}], allChoiceId:'x', assignments:{} });
-  assert.equal(wizard.isStep5Valid(), false);
+  assert.equal(wizard.isStep5Valid(), true); // Final YAML validation rejects this format.
   wizard.setProtocolField(protocol.PROTOCOL_COLUMNS.precursorMassTolerance, { choices:[], assignments:{} });
   assert.equal(wizard.isStep5Valid(), true);
 });
@@ -937,7 +1029,7 @@ test('protocol: generated SDRF resolves raw-file values after schema adaptation,
   const table = new WizardGeneratorService().generate(state);
   const values = name => [1,2,3].map(row => getValueForSample(table.columns.find(c => c.name === name), row));
   assert.deepEqual(values(protocol.PROTOCOL_COLUMNS.instrument), ['NT=Q Exactive;AC=MS:1001911','NT=Orbitrap Fusion;AC=MS:1002416','NT=Orbitrap Fusion;AC=MS:1002416']);
-  assert.deepEqual(values(protocol.PROTOCOL_COLUMNS.precursorMassTolerance), ['10 ppm','0.02 Da','10 ppm']);
+  assert.deepEqual(values(protocol.PROTOCOL_COLUMNS.precursorMassTolerance), ['10ppm','0.02da','10ppm']);
   assert.deepEqual(values('technology type'), ['mass spectrometry','other technology','mass spectrometry']);
 });
 
@@ -979,18 +1071,16 @@ test('protocol: renaming a raw file preserves each field assignment', () => {
 });
 
 
-test('protocol: tolerances are recommended while modifications remain required', () => {
-  const wizard = protocolFixture();
-  wizard.setInstrument(instrumentA.value);
-  const state = wizard.getState();
+test('protocol: YAML requirements remain unchanged for modifications and tolerances', () => {
+  const wizard = protocolFixture(); wizard.setInstrument(instrumentA.value);
   for (const name of [protocol.PROTOCOL_COLUMNS.precursorMassTolerance, protocol.PROTOCOL_COLUMNS.fragmentMassTolerance, protocol.PROTOCOL_COLUMNS.modifications]) {
-    const required = name === protocol.PROTOCOL_COLUMNS.modifications;
-    assert.equal(protocol.protocolColumns(state).find(column => column.name === name).requirement, required ? 'required' : 'recommended');
-    assert.equal(state.effectiveColumns.find(column => column.name === name).requirement, 'recommended');
-    wizard.hydrate(state);
-    wizard.setProtocolField(name, {choices:[],assignments:{}});
-    assert.equal(wizard.isStep5Valid(), !required, name);
-    assert.equal(protocol.protocolFieldError(wizard.getState(), state.effectiveColumns.find(column => column.name === name)), required ? 'This field is required.' : '');
+    for (const requirement of ['required','recommended','optional']) {
+      wizard._state.update(s=>({...s,effectiveColumns:s.effectiveColumns.map(c=>c.name===name?{...c,requirement}:c)}));
+      assert.equal(protocol.protocolColumns(wizard.getState()).find(c=>c.name===name).requirement,requirement);
+      const column=wizard.getState().effectiveColumns.find(c=>c.name===name);
+      const missing={...wizard.getState(),protocolFields:{...wizard.getState().protocolFields,[name]:{choices:[],assignments:{}}}};
+      assert.equal(protocol.protocolFieldError(missing,column),requirement==='required'?'This field is required.':'');
+    }
   }
 });
 
@@ -1008,7 +1098,7 @@ test('protocol cards: snapshot includes all candidates, file mappings, live requ
   assert.equal(snapshot.protocolFields[name].choices.length,2);
   assert.equal(snapshot.protocolFields[name].assignments['b.raw'],'b');
   assert.match(snapshot.protocolIssues.join('\n'),/comment\[instrument\].*c.raw/);
-  assert.equal(snapshot.protocolColumns.find(c=>c.name===protocol.PROTOCOL_COLUMNS.modifications).requirement,'required');
+  assert.equal(snapshot.protocolColumns.find(c=>c.name===protocol.PROTOCOL_COLUMNS.modifications).requirement,'recommended');
   assert.equal(snapshot.protocolColumns.find(c=>c.name===protocol.PROTOCOL_COLUMNS.fragmentMassTolerance).requirement,'recommended');
   snapshot.protocolFields[name].assignments['a.raw']='b';
   assert.equal(wizard.getState().protocolFields[name].assignments['a.raw'],'a');
@@ -1056,6 +1146,7 @@ test('protocol cards: explicit All previews every prior value and preserves reus
 
 test('protocol cards: stale file names, unsupported fields and malformed modifications fail atomically', async () => {
   const {wizard,bridge}=protocolAssistantFixture();
+  wizard._state.update(s=>({...s,effectiveColumns:s.effectiveColumns.map(c=>c.name===protocol.PROTOCOL_COLUMNS.modifications?{...c,requirement:'required'}:c)}));
   const before=JSON.stringify(wizard.getState());
   for(const action of [
     {op:'setProtocolValue',args:[protocol.PROTOCOL_COLUMNS.instrument,instrumentA.value,['missing.raw']]},
@@ -1076,7 +1167,7 @@ test('protocol cards: tolerance scope preserves untouched values, optional clear
   wizard.setInstrument(instrumentA.value);
   await bridge.applyAction({op:'setProtocolValue',args:[name,'20ppm',['b.raw']]});
   assert.equal(protocol.protocolOutputValue(wizard.getState(),name,'a.raw'),'10 ppm');
-  assert.equal(protocol.protocolOutputValue(wizard.getState(),name,'b.raw'),'20 ppm');
+  assert.equal(protocol.protocolOutputValue(wizard.getState(),name,'b.raw'),'20ppm');
   const before=JSON.stringify(wizard.getState());
   await assert.rejects(bridge.applyAction({op:'setPrecursorMassTolerance',args:['10 ppm']}),/protected/);
   await assert.rejects(bridge.applyAction({op:'setProtocolValue',args:[name,'',['b.raw']]}),/cleared/);
@@ -1164,6 +1255,7 @@ test('validation: removing a pooled member invalidates packing; two surviving di
 
 test('validation: malformed instrument accession fails both old and scoped cards without mutation',async()=>{
  const {wizard,bridge}=protocolAssistantFixture(); const before=JSON.stringify(wizard.getState());
+ templateService.checkAttribute=async(_s,_t,_c,value)=>value.includes('MS:1001911')?{status:'valid'}:{status:'invalid',message:'accession does not satisfy YAML'};
  for(const id of ['not-an-accession','MS:1','NCBITaxon:9606']) {
    for(const action of [{op:'setInstrument',args:[{id,label:'Q Exactive'}]},{op:'setProtocolValue',args:['comment[instrument]',{id,label:'Q Exactive'},'all']}]) await assert.rejects(()=>bridge.applyAction(action),/accession/i);
  }
@@ -1176,22 +1268,38 @@ test('validation: review discards stale success and failure while retaining the 
   const source=readFileSync(resolve(root,'src/app/components/sdrf-wizard/steps/review-create.component.ts'),'utf8');
   const methods=source.slice(source.indexOf('  constructor() {'),source.indexOf('  getDiseaseLabel(): string'));
   let refresh;
-  const context={effect:fn=>{refresh=fn;}};
+  const context={effect:fn=>{refresh=fn;},computed:fn=>fn,checkGeneratedTsv:()=>[]};
   vm.createContext(context);
-  vm.runInContext(ts.transpileModule('class ReviewAudit {'+methods+'};globalThis.ReviewAudit=ReviewAudit;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,context);
+  const readiness=source.slice(source.indexOf('  readonly canCreate ='),source.indexOf('  private layerLabel('));
+  vm.runInContext(ts.transpileModule('class ReviewAudit {'+readiness+methods+'};globalThis.ReviewAudit=ReviewAudit;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,context);
   const review=new context.ReviewAudit();
   let current={metadata:{templateSnapshotId:'s'},columns:['A'],sampleCount:1}; const requests=[];
-  Object.assign(review,{lastValidatedKey:'',validationRequest:0,previewTable:()=>current,wizardState:{isAllValid:()=>true},state:()=>({templateSnapshotId:'s',selectedTemplates:[]}),exporter:{exportToTsv:t=>JSON.stringify(t.columns)},templateService:{validateTable:()=>new Promise((resolve,reject)=>requests.push({resolve,reject}))},validationRunning:signal(false),validationDone:signal(false),validationFailed:signal(false),validationErrorMessage:signal(''),validationIssues:signal([])});
+  Object.assign(review,{showAllIssues:signal(false),validatedKey:signal(null),errorCount:()=>review.validationIssues().filter(i=>i.level==='error').length,lastValidatedKey:'',validationRequest:0,previewTable:()=>current,wizardState:{isAllValid:()=>true,canCreate:()=>true},state:()=>({templateSnapshotId:'s',selectedTemplates:[]}),exporter:{exportToTsv:t=>JSON.stringify(t.columns)},templateService:{validateTableReport:()=>new Promise((resolve,reject)=>requests.push({resolve,reject}))},validationRunning:signal(false),validationDone:signal(false),validationComplete:signal(false),validationFailed:signal(false),validationErrorMessage:signal(''),validationIssues:signal([])});
   refresh(); current={...current,columns:['B']}; refresh();
   assert.equal(requests.length,2);
-  requests[1].resolve([{message:'B'}]); await new Promise(resolve=>setImmediate(resolve));
+  requests[1].resolve({issues:[{message:'B'}],complete:false,valid:true}); await new Promise(resolve=>setImmediate(resolve));
   requests[0].reject(new Error('old request failed')); await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(review.validationIssues()[0].message,'B'); assert.equal(review.validationFailed(),false);
+  assert.equal(review.canCreate(),false); assert.equal(review.validationIssues()[0].message,'B'); assert.equal(review.validationFailed(),false);
   current={...current,columns:['C']};refresh();current={...current,columns:['D']};refresh();
-  requests[2].resolve([{message:'C'}]);await new Promise(resolve=>setImmediate(resolve));
+  requests[2].resolve({issues:[{message:'C'}],complete:true});await new Promise(resolve=>setImmediate(resolve));
   assert.equal(review.validationDone(),false); assert.equal(review.validationRunning(),true);
-  requests[3].resolve([]);await new Promise(resolve=>setImmediate(resolve));
+  requests[3].resolve({issues:[],complete:true,valid:true});await new Promise(resolve=>setImmediate(resolve));
   assert.equal(review.validationDone(),true);assert.equal(review.validationIssues().length,0);
+  assert.equal(review.canCreate(),true);
+  current={...current,columns:['E']};
+  assert.equal(review.canCreate(),false,'editing invalidates the previous approval immediately');
+  refresh(); assert.equal(review.canCreate(),false);
+  requests[4].resolve({issues:[],complete:false,valid:true});await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(review.canCreate(),false,'incomplete validation must block creation');
+  const retry=review.runValidation();
+  requests[5].resolve({issues:[{level:'error',message:'invalid term'}],complete:true,valid:false});await retry;
+  assert.equal(review.canCreate(),false,'errors must block creation');
+  const unavailable=review.runValidation();requests[6].reject(new Error('offline'));await unavailable;
+  assert.equal(review.canCreate(),false,'unavailable validation must block creation');
+  const valid=review.runValidation();requests[7].resolve({issues:[],complete:true,valid:true});await valid;
+  assert.equal(review.canCreate(),true);
+  review.state=()=>({templateSnapshotId:'s',selectedTemplates:[{name:'different',version:'1.0.0'}]});
+  assert.equal(review.canCreate(),false,'a changed template selection requires validation');
 });
 
 test('partial protocol fields permit only template-approved unknown cells and export them without copying another file value',()=>{
@@ -1310,4 +1418,288 @@ test('inline age and sex edits survive candidate synchronization without changin
   wizard.syncCharacteristicAssignments();
   assert.equal(wizard.samples()[1].characteristicValues['characteristics[age]'], '');
   assert.ok(sampleCompletionErrors(wizard.getState()).some(error => error.includes('fill age')));
+});
+
+
+test('sample searches use only selected template rules and never infer ontologies for text columns',async()=>{
+  const source=readFileSync(resolve(root,'src/app/components/sdrf-wizard/steps/sample-characteristics.component.ts'),'utf8');
+  const method=source.slice(source.indexOf('  private async runOntologySearch('),source.lastIndexOf('}'));
+  const context={Error};vm.createContext(context);
+  vm.runInContext(ts.transpileModule('class SearchAudit {'+method+'};globalThis.SearchAudit=SearchAudit;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,context);
+  const component=new context.SearchAudit();const calls=[];
+  Object.assign(component,{state:()=>({templateSnapshotId:'pinned',selectedTemplates:[{name:'human',version:'1'}]}),
+    templates:{searchAttribute:async(...args)=>{calls.push(args);return [{id:'NCIT:1',label:'approved'}];}},
+    activeColumn:()=> 'characteristics[disease]',searchQuery:()=> 'query',searchResults:signal([]),saveError:signal('')});
+  await component.runOntologySearch({name:'characteristics[disease]',ontologies:['ncit']},'query');
+  assert.equal(calls[0][0],'pinned');assert.equal(calls[0][2],'characteristics[disease]');
+  assert.equal(component.searchResults()[0].id,'NCIT:1');
+  await component.runOntologySearch({name:'characteristics[disease]',ontologies:[]},'query');
+  assert.equal(calls.length,1);assert.equal(component.searchResults().length,0);
+  component.templates.searchAttribute=async()=>{throw new Error('offline');};
+  await component.runOntologySearch({name:'characteristics[disease]',ontologies:['ncit']},'query');
+  assert.equal(component.searchResults().length,0);assert.match(component.saveError(),/offline/);
+});
+
+test('modification searches enrich only template-approved hits without adding local candidates',async()=>{
+  const source=readFileSync(resolve(root,'src/app/components/sdrf-wizard/steps/protocol-value.component.ts'),'utf8');
+  const method=source.slice(source.indexOf('  async searchModification('),source.indexOf('  selectUnimodEntry('));
+  const context={Error};vm.createContext(context);
+  vm.runInContext(ts.transpileModule('class SearchAudit {'+method+'};globalThis.SearchAudit=SearchAudit;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,context);
+  const component=new context.SearchAudit();const calls=[];
+  Object.assign(component,{wizardState:{getState:()=>({templateSnapshotId:'pinned',selectedTemplates:[]})},
+    templates:{searchAttribute:async(...args)=>{calls.push(args);return [{id:'UNIMOD:35',label:'Oxidation'},{id:'MOD:123',label:'Other modification'}];}},
+    unimod:{getByAccession:async id=>({name:'local name',sites:['M'],positions:['Anywhere'],deltaMonoMass:16})},
+    searchError:signal(''),modSearch:signal(''),modResults:signal([]),showModResults:signal(false)});
+  await component.searchModification('Oxidation');
+  assert.equal(calls[0][2],'comment[modification parameters]');
+  assert.equal(component.modResults().length,2);assert.equal(component.modResults()[0].name,'Oxidation');
+  assert.equal(component.modResults()[1].accession,'MOD:123');assert.equal(component.modResults()[1].deltaMonoMass,undefined);
+  component.templates.searchAttribute=async()=>{throw new Error('offline');};
+  await component.searchModification('Oxidation');
+  assert.equal(component.modResults().length,0);assert.match(component.searchError(),/offline/);
+});
+
+
+test('AI application rechecks the current YAML and preserves state on rejection or unavailable validation',async()=>{
+  const {wizard,bridge}=protocolAssistantFixture();const calls=[];
+  const name=protocol.PROTOCOL_COLUMNS.instrument;
+  templateService.checkAttribute=async(snapshot,selected,column,value)=>{
+    calls.push({snapshot,selected,column,value});return {status:'invalid',message:'Wrong ontology for the current template'};
+  };
+  wizard._state.update(s=>({...s,selectedTemplates:[{name:'changed-template',version:'2'}]}));
+  const before=JSON.stringify(wizard.getState());
+  await assert.rejects(bridge.applyAction({op:'setProtocolValue',args:[name,instrumentA.value,'all']}),/current template/);
+  assert.equal(JSON.stringify(wizard.getState()),before);
+  assert.equal(calls[0].selected[0].name,'changed-template');assert.match(calls[0].value,/AC=MS:1001911/);
+  templateService.checkAttribute=async()=>({status:'incomplete',message:'offline'});
+  await assert.rejects(bridge.applyAction({op:'setProtocolValue',args:[name,instrumentA.value,'all']}),/offline/);
+  assert.equal(JSON.stringify(wizard.getState()),before);
+  templateService.checkAttribute=async()=>({status:'valid',warnings:['Template warning']});
+  await bridge.applyAction({op:'setProtocolValue',args:[name,{id:'PRIDE:0000123',label:'Instrument'},'all']});
+  assert.equal(protocol.protocolValueForFile(wizard.getState(),name,'a.raw').id,'PRIDE:0000123');
+});
+
+test('AI application discards a successful check if templates or file assignments change while waiting',async()=>{
+  const {wizard,bridge}=protocolAssistantFixture();let resolveCheck;
+  templateService.checkAttribute=()=>new Promise(resolve=>{resolveCheck=resolve;});
+  const pending=bridge.applyAction({op:'setProtocolValue',args:[protocol.PROTOCOL_COLUMNS.instrument,instrumentA.value,'all']});
+  wizard._state.update(s=>({...s,selectedTemplates:[{name:'new-selection',version:'3'}]}));
+  const changed=JSON.stringify(wizard.getState());resolveCheck({status:'valid'});
+  await assert.rejects(pending,/changed during validation/);
+  assert.equal(JSON.stringify(wizard.getState()),changed);
+});
+
+test('YAML-permitted reserved protocol values save and export without corrupting legacy object fields',async()=>{
+  const {wizard,bridge}=protocolAssistantFixture();
+  wizard._state.update(s=>({...s,effectiveColumns:s.effectiveColumns.map(c=>({...c,allowNotApplicable:true}))}));
+  const checked=[];templateService.checkAttribute=async(_s,_t,column,value)=>{checked.push([column,value]);return {status:'valid'};};
+  for(const name of [protocol.PROTOCOL_COLUMNS.instrument,protocol.PROTOCOL_COLUMNS.modifications,protocol.PROTOCOL_COLUMNS.precursorMassTolerance]){
+    await bridge.applyAction({op:'setProtocolValue',args:[name,'not applicable','all']});
+    assert.equal(protocol.protocolOutputValue(wizard.getState(),name,'a.raw'),'not applicable');
+  }
+  assert.equal(wizard.getState().instrument,null);assert.equal(wizard.getState().modifications.length,0);
+  const table=new WizardGeneratorService().generate(wizard.getState());
+  assert.equal(getValueForSample(table.columns.find(c=>c.name===protocol.PROTOCOL_COLUMNS.modifications),1),'not applicable');
+  assert.ok(checked.some(([name,value])=>name===protocol.PROTOCOL_COLUMNS.instrument && value==='not applicable'));
+  wizard._state.update(s=>({...s,effectiveColumns:s.effectiveColumns.map(c=>({...c,allowNotApplicable:false}))}));
+  const before=JSON.stringify(wizard.getState());
+  await assert.rejects(bridge.applyAction({op:'setProtocolValue',args:[protocol.PROTOCOL_COLUMNS.precursorMassTolerance,'not applicable','all']}),/reserved/);
+  assert.equal(JSON.stringify(wizard.getState()),before);
+});
+
+test('AI characteristic drafts are revalidated atomically, with accession metadata retained',async()=>{
+  const {wizard,bridge}=assistantFixture();wizard.setSampleCount(2);
+  const name='characteristics[organism]';wizard._state.update(s=>({...s,characteristicColumns:[{name,requirement:'required'}],effectiveColumns:[{name,requirement:'required'}]}));
+  const calls=[];templateService.checkAttribute=async(_s,_t,column,value)=>{calls.push(value);return value.includes('bad')?{status:'invalid',message:'wrong branch'}:{status:'valid'};};
+  const action={op:'applyCharacteristicDraft',args:[name,[{value:'human',ontologyTerm:{id:'NCBITaxon:9606',label:'human'}},{value:'bad'}],'explicit',['human','bad']]};
+  const before=JSON.stringify(wizard.getState());await assert.rejects(bridge.applyAction(action),/wrong branch/);
+  assert.equal(JSON.stringify(wizard.getState()),before);assert.match(calls[0],/AC=NCBITaxon:9606/);
+});
+
+const { SdrfExportService } = load('src/app/core/services/sdrf-export.service.ts');
+const stageName = 'characteristics[developmental stage]';
+const sexName = 'characteristics[sex]';
+const mirrorName = 'characteristics[sample name]';
+function reviewFixture() {
+  setup();
+  const state = createEmptyWizardState();
+  state.templateSnapshotId = snapshotId;
+  state.leafTemplateRefs = [{name:'new-sample', version:'1.0.0'}];
+  state.factorDecision = 'none';
+  state.noFactorReason = 'Descriptive inventory';
+  state.sampleCount = 2;
+  state.samples = [1,2].map(i => ({...state.samples[0], index:i, sourceName:'S'+i}));
+  state.msRuns = [1,2].map(i => ({id:'r'+i, name:'Run '+i, channels:[
+    {role:'sample', sampleIndex:i, label:'label free sample'}
+  ]}));
+  state.dataFiles = [2,1].map(i => ({fileName:i+'.raw',runId:'r'+i}));
+  state.characteristicColumns = [stageName, sexName, mirrorName, 'characteristics[age]', 'characteristics[strain or breed]']
+    .map(name => ({name, requirement: name.includes('strain') ? 'optional':'required',allowNotAvailable:true}));
+  state.effectiveColumns = [...state.characteristicColumns, ...['source name','assay name','comment[data file]','comment[label]']
+    .map(name => ({name,requirement:'required'}))];
+  Object.assign(state.characteristicColumns[1], {allowPooled:true,validators:[{validatorName:'values',params:{values:['female','male','intersex']}}]});
+  wizardService = new WizardStateService();
+  wizardService.hydrate(state);
+  for (const [name,vs] of [[stageName,['juvenile','adult']],[sexName,['female','intersex']],
+    ['characteristics[age]',['20Y','52Y']],['characteristics[strain or breed]',['A','B']]]) {
+    wizardService.applyCharacteristicDraft(name,vs.map(value=>({value})),'explicit',vs);
+  }
+  return wizardService;
+}
+function reviewTsv(state) {
+  return new SdrfExportService().exportToTsv(new WizardGeneratorService().generate(state));
+}
+function reviewRows(state) {
+  const [header,...rows] = reviewTsv(state).split('\n').map(line=>line.split('\t'));
+  return rows.map(row=>Object.fromEntries(header.map((name,i)=>[name,row[i]])));
+}
+test('export preserves per-sample attributes across file reordering and fractions',()=>{
+  const w=reviewFixture();
+  const s=w.getStateForGeneration();
+  s.dataFiles.push({runId:'r2', fileName:'extra.raw', fractionId:2});
+  const rows=reviewRows(s);
+  assert.deepEqual(rows.map(row=>row[stageName]),['adult','juvenile','adult']);
+  assert.deepEqual(rows.map(row=>row['characteristics[strain or breed]']),['B','A','B']);
+  assert.deepEqual(rows.map(row=>row[mirrorName]),['S2','S1','S2']);
+});
+test('template-permitted sex and reserved values survive materialization, clearing and reload',()=>{
+  const w=reviewFixture();
+  assert.deepEqual(reviewRows(w.getStateForGeneration()).map(r=>r[sexName]),['intersex','female']);
+  w.applyCharacteristicDraft(sexName,[{value:'pooled'}],'explicit',['pooled','']);
+  const state=w.getStateForGeneration();
+  w.hydrate(structuredClone(state));
+  assert.deepEqual(reviewRows(w.getState()).map(r=>r[sexName]),['not available','pooled']);
+  assert.throws(()=>w.applyCharacteristicDraft(sexName,[{value:'unsupported'}],'shared',[]));
+});
+function makePool(s, indices) {
+  s.msRuns=[{id:'mix',name:'Pool',channels:[{role:'pooled',label:'label free sample',
+    pooledSampleIndices:indices,sourceNameOverride:'AB'}]}];
+  s.dataFiles=[{runId:'mix',fileName:'pool.raw'}];
+}
+test('pool preserves common attributes without leaking individual values or member order',()=>{
+  const w=reviewFixture();
+  w.applyCharacteristicDraft(stageName,[{value:'adult'}],'shared',[]);
+  const s=w.getStateForGeneration();
+  for (const members of [[1,2],[2,1]]) {
+    makePool(s,members);
+    const [row]=reviewRows(s);
+    assert.equal(row[stageName],'adult');
+    assert.equal(row[mirrorName],'AB');
+    assert.equal(row['characteristics[age]'],'not available');
+    assert.equal(row[sexName],'pooled');
+  }
+  makePool(s,undefined);
+  assert.equal(reviewRows(s)[0]['characteristics[age]'],'not available');
+});
+test('runs detect basename collisions across URLs and local paths before channel expansion',()=>{
+  const w=reviewFixture();
+  for (const [a,b] of [['/a/test.raw','/b/test.raw'],['C:\\b\\test file.raw','https://x/a/test%20file.raw?q=1']]) {
+    w.setDataFiles([{fileName:a,runId:'r1'},{fileName:b,runId:'r2'}]);
+    assert.equal(w.isRunsFilesValid(),false);
+  }
+});
+test('auto and manual sample checks agree about a required derived sample name and missing assignments',()=>{
+  const w=reviewFixture();
+  const { WizardAutoAnnotationService }=load('src/app/core/services/assistant/wizard-auto-annotation.service.ts');
+  const auto=new WizardAutoAnnotationService();
+  assert.equal(sampleCompletionErrors(w.getState()).length,0);
+  assert.equal(auto.stepErrors(1).length,0);
+  w.applyCharacteristicDraft(stageName,[{value:'adult'}],'explicit',['adult','']);
+  assert.ok(auto.stepErrors(1).length);
+  assert.deepEqual([...auto.stepErrors(1)],[...sampleCompletionErrors(w.getState())]);
+});
+
+const {checkGeneratedTsv}=load('src/app/core/utils/generation-consistency.ts');
+test('independent reconciliation catches substitutions, missing rows, swapped files and duplicated rows',()=>{
+  const state=reviewFixture().getState();
+  const tsv=reviewTsv(state);
+  const [header,a,b]=tsv.split('\n');
+  const verify=text=>checkGeneratedTsv(state,text).filter(i=>i.level==='error');
+  assert.equal(verify(tsv).length,0);
+  assert.equal(verify([header,b,a].join('\n')).length,0);
+  for(const text of [tsv.replace('intersex','female'),[header,a].join('\n'),[header,a,b,b].join('\n'),
+    tsv.replaceAll(/([12])\.raw/g,(_,n)=>(3-Number(n))+'.raw')]){
+    assert.ok(verify(text).length,text);
+  }
+});
+test('reconciliation supports repeated protocol columns, multiplex and deduplicated pool warnings',()=>{
+  const state=reviewFixture().getState();
+  makePool(state,[2,1]);
+  state.msRuns[0].labelConfigId='tmt6';
+  state.msRuns[0].channels[0].label='TMT126';
+  state.msRuns[0].channels.push({role:'sample',sampleIndex:2,label:'TMT127N'});
+  state.dataFiles.push({runId:'mix',fileName:'part2.raw',fractionId:2});
+  const mod='comment[modification parameters]';
+  state.effectiveColumns.push({name:mod,requirement:'optional'});
+  state.protocolFields={[mod]:{choices:[{id:'both',value:['A','B'].map(name=>({name,type:'variable',targetAminoAcids:'M'}))}],allChoiceId:'both',assignments:{}}};
+  const original=reviewTsv(state);
+  const issues=checkGeneratedTsv(state,original);
+  assert.ok(issues.every(i=>i.level==='warning'),JSON.stringify(issues));
+  assert.equal(issues.filter(i=>i.column===sexName).length,1);
+  assert.ok(checkGeneratedTsv(state,original.replace('NT=B','NT=C')).some(i=>i.level==='error' && i.column===mod));
+});
+
+test('locked AI changes cannot mutate a restored field and action citations remain local',async()=>{
+  const w=reviewFixture();
+  const bridge=new WizardAiBridgeService();
+  const action={op:'applyCharacteristicDraft',args:[stageName,[{value:'adult'}],'explicit',['adult','adult']],
+    citations:[{source:'paper',title:'Fixture',url:'https://example.org/paper?secret=42',snippet:'Example'}]};
+  w.toggleAiLock(stageName);
+  w.hydrate(structuredClone(w.getState()));
+  const before=JSON.stringify(w.getState());
+  await assert.rejects(bridge.applyAction(action),/locked/);
+  await assert.rejects(bridge.applyAction({op:'applyRoundRobin',args:[stageName]}),/locked/);
+  assert.equal(JSON.stringify(w.getState()),before);
+  w.toggleAiLock(stageName);
+  await bridge.applyAction(action);
+  const [entry]=w.getState().annotationChanges;
+  assert.equal(entry.citations[0].url,'https://example.org/paper');
+  assert.ok(entry.changes.some(c=>c.before==='juvenile' && c.after==='adult'));
+  assert.ok(!JSON.stringify(bridge.buildSnapshot()).includes('example.org/paper'));
+  assert.ok(!reviewTsv(w.getState()).includes('example.org/paper'));
+  w.toggleAiLock('Sample and file mappings');
+  await assert.rejects(bridge.applyAction({op:'replaceWithUnassignedFileNames',args:[['a.raw']]}),/locked/);
+});
+test('multi-candidate values stay unassigned even in a legacy draft with stale shared defaults',()=>{
+  const w=reviewFixture();
+  const state=structuredClone(w.getState());
+  state.defaultSex='female';
+  state.samples[1].sex='female';
+  delete state.samples[1].characteristicValues[sexName];
+  assert.equal(reviewRows(state)[0][sexName],'not available');
+});
+test('clearing a shared attribute never fills it back in and AI lock rejection is not repairable',async()=>{
+  const w=reviewFixture();
+  w.applyCharacteristicDraft(stageName,[{value:'adult'}],'shared',[]);
+  w.setSampleCharacteristicValue(0,stageName,'');
+  w.syncCharacteristicAssignments();
+  assert.equal(reviewRows(w.getState())[1][stageName],'not available');
+  w.toggleAiLock(stageName);
+  const action={op:'applyRoundRobin',args:[stageName]};
+  const {describeActionFailure}=load('src/app/core/services/assistant/wizard-action-repair.ts');
+  await assert.rejects(new WizardAiBridgeService().applyAction(action),error=>{
+    assert.equal(describeActionFailure({action},error).repairable,false);
+    return true;
+  });
+});
+test('a partially known pool stays unknown after reload and a resolved file collision keeps scoped values',()=>{
+  const w=reviewFixture();
+  w.applyCharacteristicDraft(sexName,[{value:'female'}],'explicit',['female','']);
+  const s=structuredClone(w.getState());
+  makePool(s,[1,2]);
+  w.hydrate(s);
+  assert.equal(reviewRows(w.getState())[0][sexName],'not available');
+  assert.ok(checkGeneratedTsv(w.getState(),reviewTsv(w.getState())).some(i=>i.column===sexName && i.level==='warning'));
+  const fresh=reviewFixture();
+  const data=fresh.getState();
+  data.dataFiles=[{fileName:'/a/test.raw',runId:'r1'},{fileName:'/b/test.raw',runId:'r2'}];
+  const param='comment[precursor mass tolerance]';
+  data.effectiveColumns.push({name:param,requirement:'optional'});
+  fresh.setProtocolField(param,{choices:[{id:'one',value:'5 ppm'}],assignments:{'/a/test.raw':'one'}});
+  assert.equal(fresh.isRunsFilesValid(),false);
+  fresh.setDataFiles([{fileName:'/a/test.raw',runId:'r1'},{fileName:'/b/other.raw',runId:'r2'}]);
+  assert.equal(fresh.isRunsFilesValid(),true);
+  const rows=reviewRows(fresh.getState());
+  assert.equal(rows[0][param],'5 ppm');
+  assert.equal(rows[1][param],'not available');
 });

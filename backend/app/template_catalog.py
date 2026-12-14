@@ -33,7 +33,7 @@ VALIDATORS = {"single_cardinality_validator", "values", "ontology", "pattern", "
               "trailing_whitespace_validator", "column_name_validator", "column_order", "empty_cells",
               "combination_of_columns_no_duplicate_validator", "min_columns"}
 PARAMS = {"values", "ontologies", "parent_accession", "recommend_nt_ac", "parent_term", "pattern", "case_sensitive",
-          "units", "min", "max", "allow_negative", "format", "precision", "prefix", "suffix", "charset", "special_values",
+          "units", "min", "max", "allow_negative", "allow_decimal", "format", "precision", "prefix", "suffix", "charset", "special_values",
           "allow_prerelease", "separator", "fields", "error_level", "description", "examples", "column_name",
           "column_name_warning", "min_columns"}
 

@@ -7,6 +7,7 @@
 
 import {
   Component,
+  DestroyRef,
   Input,
   OnInit,
   inject,
@@ -17,6 +18,8 @@ import {
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 
+import { AssistantApiService } from '../../../core/services/assistant/assistant-api.service';
+import { ChatHistoryService } from '../../../core/services/assistant/chat-history.service';
 import { WizardStateService } from '../../../core/services/wizard-state.service';
 import {
   fetchPrideRawFileNames,
@@ -376,6 +379,9 @@ export class DataFilesComponent implements OnInit {
   @Input() aiEnabled = false;
 
   readonly wizardState = inject(WizardStateService);
+  private readonly api = inject(AssistantApiService);
+  private readonly history = inject(ChatHistoryService);
+  private readonly destroyRef = inject(DestroyRef);
   readonly state = this.wizardState.state;
 
   readonly pasteText = signal('');
@@ -439,6 +445,7 @@ export class DataFilesComponent implements OnInit {
   }
 
   async fetchFromPxd(): Promise<void> {
+    if (this.pxdLoading()) return;
     const accession = normalizePxdAccession(this.pxdInput());
     this.pxdInput.set(accession);
     if (!isValidPxdAccession(accession)) {
@@ -447,11 +454,23 @@ export class DataFilesComponent implements OnInit {
       return;
     }
 
+    const controller = new AbortController();
+    const unregister = this.destroyRef.onDestroy(() => controller.abort());
+    const sessionId = this.history.active()?.backendSessionId;
+    const files = this.files();
     this.pxdLoading.set(true);
     this.pxdError.set(false);
     this.pxdStatus.set(`Fetching RAW files for ${accession}…`);
     try {
-      const { fileNames } = await fetchPrideRawFileNames(accession);
+      const { fileNames } = await fetchPrideRawFileNames(accession, {
+        baseUrl: this.api.baseUrl, sessionId, signal: controller.signal,
+        onProgress: message => this.pxdStatus.set(message),
+      });
+      if (controller.signal.aborted) return;
+      if (sessionId !== this.history.active()?.backendSessionId || files !== this.files()
+        || accession !== normalizePxdAccession(this.pxdInput())) {
+        throw new Error('The file list or project changed. Fetch again to use the latest values.');
+      }
       const existingCount = this.files().length;
       // Keep planner fraction/tech/run; only swap in crawled names by row index.
       this.applyFileNames(fileNames, false, { preserveSlots: true });
@@ -468,6 +487,7 @@ export class DataFilesComponent implements OnInit {
       this.pxdError.set(true);
       this.pxdStatus.set(err instanceof Error ? err.message : String(err));
     } finally {
+      unregister();
       this.pxdLoading.set(false);
     }
   }

@@ -40,7 +40,7 @@ def test_snapshot_preserves_structured_candidates_scope_and_errors_in_prompt():
     focus = render_step_focus('protocol', restored)
     assert 'setProtocolValue' in focus and 'COMPLETE set' in focus
     assert 'exact raw file names' in focus
-    assert 'modifications are required' in focus and 'tolerances are recommended' in focus
+    assert 'selected YAML templates' in focus
 
 
 @pytest.mark.parametrize('scope', ['all', ['a.raw'], ['a.raw', 'b.raw']])
@@ -54,7 +54,7 @@ def test_valid_scoped_instrument_cards_preserve_scope(scope):
     [INSTRUMENT, TERM, []], [INSTRUMENT, TERM, ['a.raw', 'a.raw']],
     [INSTRUMENT, TERM, ['unknown.raw']], [INSTRUMENT, TERM, 'selected'],
     [INSTRUMENT, TERM], ['comment[unknown]', 'x', 'all'],
-    [INSTRUMENT, [TERM, TERM], 'all'], [TOLERANCE, '10', 'all'],
+    [INSTRUMENT, [TERM, TERM], 'all'],
     [MODIFICATIONS, [], 'all'], [TOLERANCE, '', ['a.raw']],
 ])
 def test_bad_scoped_cards_are_rejected_before_the_browser(args):
@@ -96,12 +96,18 @@ def test_multiple_cards_keep_distinct_file_scopes_and_modification_sets():
 
 @pytest.mark.parametrize('accession', ['not-an-accession', 'MS:1', 'NCBITaxon:9606'])
 @pytest.mark.parametrize('op', ['setInstrument', 'setProtocolValue'])
-def test_invalid_instrument_accession_rejected(accession, op):
+async def test_invalid_instrument_accession_rejected_by_yaml(monkeypatch, accession, op):
     from app.llm.action_args import normalize_action_args
     value = {'id': accession, 'label': 'Q Exactive'}
     args = [value] if op == 'setInstrument' else ['comment[instrument]', value, 'all']
-    with pytest.raises(ValueError, match='accession'):
-        normalize_action_args(op, args, 1)
+    normalize_action_args(op, args, 1)
+    from app import attribute_rules as rules
+    from app.schemas import WizardAction
+    async def missing(*args, **kwargs): return {'response': {'docs': []}}
+    monkeypatch.setattr(rules.ontology, 'get_json', missing)
+    definition = {'name': INSTRUMENT, 'validators': [{'validator_name': 'ontology', 'params': {'ontologies': ['ms', 'pride']}}]}
+    kept, rejected = await rules.gate_actions([WizardAction(step='protocol', op=op, args=args)], {INSTRUMENT: definition})
+    assert not kept and rejected
 
 
 def test_unknown_legacy_characteristic_column_is_rejected():

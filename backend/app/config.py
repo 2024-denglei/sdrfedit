@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     )
 
     cors_origins: str = (
-        "http://localhost:4200,http://127.0.0.1:4200,https://sdrf.quantms.org"
+        "http://localhost:4200,http://127.0.0.1:4200"
     )
 
     # Set when served behind a path-prefixing ingress (e.g. /pride/services/sdrf-assistant)

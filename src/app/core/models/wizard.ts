@@ -347,7 +347,7 @@ export interface WizardSampleEntry {
   /** Sample-specific age */
   age?: string;
   /** Sample-specific sex */
-  sex?: 'male' | 'female' | 'not available';
+  sex?: string;
   /** Sample-specific organism part (if different from default) */
   organismPart?: OntologyTerm | string;
   /** Sample-specific cell line */
@@ -494,7 +494,7 @@ export function materializeSampleFieldsFromChoices(state: WizardState): WizardSt
     if (age) next = { ...next, age };
 
     const sex = get('characteristics[sex]');
-    if (sex === 'male' || sex === 'female' || sex === 'not available') {
+    if (sex) {
       next = { ...next, sex };
     }
 
@@ -525,7 +525,7 @@ export function materializeSampleFieldsFromChoices(state: WizardState): WizardSt
     return next;
   });
 
-  // Sync top-level specialty fields from first choice when single / from first sample
+  // Only a shared candidate can supply a common default.
   let organism = state.organism;
   const organismChoices = choices['characteristics[organism]'] || [];
   if (organismChoices.length === 1) {
@@ -541,8 +541,8 @@ export function materializeSampleFieldsFromChoices(state: WizardState): WizardSt
   if (diseaseChoices.length === 1) {
     disease =
       diseaseChoices[0].ontologyTerm || diseaseChoices[0].value;
-  } else if (samples[0]?.disease) {
-    disease = samples[0].disease;
+  } else if (diseaseChoices.length > 1) {
+    disease = null;
   }
 
   const partChoices = choices['characteristics[organism part]'] || [];
@@ -550,16 +550,14 @@ export function materializeSampleFieldsFromChoices(state: WizardState): WizardSt
   if (partChoices.length === 1) {
     organismPart =
       partChoices[0].ontologyTerm || partChoices[0].value;
-  } else if (samples[0]?.organismPart) {
-    organismPart = samples[0].organismPart;
+  } else if (partChoices.length > 1) {
+    organismPart = null;
   }
 
   const sexChoices = choices['characteristics[sex]'] || [];
   let defaultSex = state.defaultSex;
-  if (sexChoices.length === 1) {
-    const v = sexChoices[0].value;
-    if (v === 'male' || v === 'female' || v === 'not available') defaultSex = v;
-  }
+  if (sexChoices.length === 1) defaultSex = sexChoices[0].value;
+  else if (sexChoices.length > 1) defaultSex = null;
 
   const ageChoices = choices['characteristics[age]'] || [];
   let defaultAge = state.defaultAge;
@@ -835,6 +833,8 @@ export interface WizardExpansionRow {
   /** 1-based row index in the generated table */
   rowIndex: number;
   sourceName: string;
+  /** Keep the complete membership of a pooled channel through table generation. */
+  pooledSampleIndices?: number[];
   /** Sample used for characteristics lookup; undefined for empty/bridge without sample */
   sampleIndex?: number;
   label: string;
@@ -1158,7 +1158,7 @@ export function remapRunsToLabels(
   }));
 }
 
-function resolveChannelSourceName(
+export function resolveChannelSourceName(
   channel: WizardChannelAssignment,
   samples: WizardSampleEntry[]
 ): string {
@@ -1325,11 +1325,12 @@ export function buildWizardExpansionRows(state: WizardState): WizardExpansionRow
         ? getUsedChannels(run).filter(ch => !!file.mappingId && ch.mappingId === file.mappingId)
         : getUsedChannels(run);
       for (const channel of used) {
-        const sample = findSample(samples, channel.sampleIndex);
+        const sample = channel.role === 'pooled' ? undefined : findSample(samples, channel.sampleIndex);
         rows.push({
           rowIndex: rowIndex++,
           sourceName: resolveChannelSourceName(channel, samples),
-          sampleIndex: channel.sampleIndex,
+          sampleIndex: sample?.index,
+          ...(channel.role === 'pooled' ? { pooledSampleIndices: [...(channel.pooledSampleIndices || [])] } : {}),
           label: channel.label,
           fractionId: file.fractionId ?? 1,
           technicalReplicate: file.technicalReplicate ?? 1,
@@ -1571,13 +1572,38 @@ export function validateMsRuns(state: WizardState): boolean {
   return true;
 }
 
+/** Keep file identity separate from the repository location, including legacy path/URL inputs. */
+export function dataFileName(value: string): string {
+  const raw = value.trim();
+  const isUrl = /^(?:https?|ftps?):\/\//i.test(raw);
+  const path = isUrl ? raw.split(/[?#]/, 1)[0] : raw;
+  const name = path.replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop() || '';
+  if (!isUrl) return name;
+  try { return decodeURIComponent(name); } catch { return name; }
+}
+
+/** Compare exported identities before expanding one acquisition into multiple channels. */
+export function fileIdentityError(files: WizardDataFile[]): string {
+  const originals = new Map<string, string>();
+  for (const file of files) {
+    const name = dataFileName(file.fileName);
+    if (!name || /[\\/\t\r\n]/.test(name)) return 'Each file needs a valid file name without path separators.';
+    const previous = originals.get(name);
+    if (previous !== undefined) {
+      const display = (raw: string) => raw.split(/[?#]/, 1)[0];
+      return `Both “${display(previous)}” and “${display(file.fileName)}” export as “${name}”. Resolve the duplicate in Runs & Files.`;
+    }
+    originals.set(name, file.fileName);
+  }
+  return '';
+}
+
 /** Combined Runs & Files step: packing + every file assigned to a run. */
 export function validateRunsAndFiles(state: WizardState): boolean {
   if (!validateMsRuns(state)) return false;
   if (!state.dataFiles.length) return false;
   const ids = new Set(state.msRuns.map(r => r.id));
-  const names = state.dataFiles.map(f => f.fileName.trim());
-  return new Set(names).size === names.length && state.dataFiles.every(f =>
+  return !fileIdentityError(state.dataFiles) && state.dataFiles.every(f =>
     !!f.runId && ids.has(f.runId) && !!f.fileName.trim() &&
     Number.isInteger(f.fractionId ?? 1) && (f.fractionId ?? 1) >= 1 &&
     Number.isInteger(f.technicalReplicate ?? 1) && (f.technicalReplicate ?? 1) >= 1);
@@ -1615,6 +1641,9 @@ export function upsertDynamicColumnDefault(
  * Complete wizard state.
  */
 export interface WizardState {
+  /** Local review metadata follows the draft and is never included in the assistant prompt or TSV. */
+  annotationChanges?: import('../utils/annotation-review').AnnotationChange[];
+  aiLockedFields?: string[];
   /** Navigation schema: v2 merges characteristics and sample assignments. */
   wizardFlowVersion?: number;
   selectedTemplates?: TemplateRef[];
@@ -1648,7 +1677,7 @@ export interface WizardState {
   characteristicChoices: Record<string, CharacteristicChoice[]>;
 
   // Step 2: Human-specific
-  defaultSex: 'male' | 'female' | 'not available' | null;
+  defaultSex: string | null;
   defaultAge: string;
 
   // Step 2: Cell line-specific
@@ -1977,7 +2006,8 @@ export function templateFieldError(column: TemplateColumn, value: string): strin
     const enumerated = (column.validators || []).some(rule => rule.validatorName === 'values' &&
       rule.params.values?.some(candidate => rule.params['case_sensitive']
         ? String(candidate) === value : String(candidate).toLowerCase() === value.toLowerCase()));
-    if (permission === false || !enumerated) return 'This reserved value is not allowed by the template.';
+    const special = (column.validators || []).some(rule => Array.isArray(rule.params['special_values']) && rule.params['special_values'].includes(value));
+    if (permission === false || !(enumerated || special)) return 'This reserved value is not allowed by the template.';
   }
   if (column.type === 'integer' && !/^[+-]?\d+$/.test(value)) return 'Enter an integer.';
   if (column.type === 'float' && !Number.isFinite(Number(value))) return 'Enter a number.';

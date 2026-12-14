@@ -1,7 +1,9 @@
+import { AnnotationReviewComponent } from './annotation-review.component';
+import { checkGeneratedTsv } from '../../../core/utils/generation-consistency';
 import { protocolField, protocolChoiceForFile, protocolValueLabel } from '../../../core/utils/protocol-fields';
 import { TemplateService } from '../../../core/services/template.service';
 /**
- * Review & Create Component (Step 8)
+ * Review & Create Component (Step 5)
  *
  * Preview generated SDRF and create the table.
  */
@@ -23,7 +25,6 @@ import { WizardStateService } from '../../../core/services/wizard-state.service'
 import { WizardGeneratorService } from '../../../core/services/wizard-generator.service';
 import { SdrfExportService } from '../../../core/services/sdrf-export.service';
 import {
-  PyodideValidatorService,
   ValidationError,
 } from '../../../core/services/pyodide-validator.service';
 import { SdrfTable, getTableDataMatrix } from '../../../core/models/sdrf-table';
@@ -40,7 +41,7 @@ import {
 @Component({
   selector: 'wizard-review-create',
   standalone: true,
-  imports: [CommonModule],
+  imports: [CommonModule, AnnotationReviewComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="step-container">
@@ -86,6 +87,9 @@ import {
         </div>
       </div>
 
+      <wizard-annotation-review [issues]="validationIssues()" [status]="canCreate() ? 'ready' :
+        validationRunning() ? 'checking' : validationFailed() ? 'unavailable' : errorCount() ? 'invalid' : 'incomplete'" />
+
       <!-- Configuration Summary -->
       <div class="config-summary">
         <h4>Configuration Summary</h4>
@@ -116,11 +120,11 @@ import {
           </div>
           <div class="config-item">
             <span class="config-label">Disease:</span>
-            <span class="config-value">{{ getDiseaseLabel() }}</span>
+            <span class="config-value">{{ attributeSummary('disease') }}</span>
           </div>
           <div class="config-item">
             <span class="config-label">Organism Part:</span>
-            <span class="config-value">{{ getOrganismPartLabel() }}</span>
+            <span class="config-value">{{ attributeSummary('organism part') }}</span>
           </div>
           <div class="config-item">
             <span class="config-label">Label kits:</span>
@@ -208,16 +212,16 @@ import {
         </div>
       }
 
-      <div class="spec-validation" [class.has-errors]="errorCount() > 0" [class.has-warnings]="warningCount() > 0 && errorCount() === 0" [class.ok]="validationDone() && errorCount() === 0 && warningCount() === 0">
+      <div class="spec-validation" [class.has-errors]="errorCount() > 0" [class.has-warnings]="warningCount() > 0 && errorCount() === 0" [class.ok]="validationDone() && validationComplete() && errorCount() === 0 && warningCount() === 0">
         <div class="spec-validation-header">
-          <strong>Template snapshot preflight</strong>
+          <strong>Export, template and ontology checks</strong>
           @if (validationRunning()) {
             <span class="spec-status">Running…</span>
           } @else if (validationFailed()) {
-            <span class="spec-status">Unavailable (you can still create)</span>
+            <span class="spec-status">Unavailable — retry validation before creating</span>
           } @else if (validationDone()) {
             <span class="spec-status">
-              {{ errorCount() }} error(s), {{ warningCount() }} warning(s)
+              {{ validationComplete() ? 'Checks completed' : 'Validation incomplete' }} · {{ errorCount() }} error(s), {{ warningCount() }} warning(s)
             </span>
           }
           <button type="button" class="retry-btn" (click)="runValidation()" [disabled]="validationRunning() || !previewTable()">
@@ -227,12 +231,16 @@ import {
         @if (validationFailed()) {
           <p class="spec-note">{{ validationErrorMessage() }}</p>
         }
-        @if (validationDone() && displayedIssues().length > 0) {
+        @if (displayedIssues().length > 0) {
           <ul class="issue-list">
             @for (issue of displayedIssues(); track $index) {
               <li [class.error]="issue.level === 'error'" [class.warning]="issue.level === 'warning'">
                 <span class="issue-level">{{ issue.level }}</span>
+                @if (issue.row >= 0) { <strong>Row {{ issue.row + 1 }}</strong> }
                 {{ issue.message }}
+                @if (issue.value !== null && issue.value !== undefined) {
+                  <span class="issue-meta">Value: {{ issue.value || '(empty)' }}</span>
+                }
                 @if (issue.column) {
                   <span class="issue-meta">({{ issue.column }})</span>
                 }
@@ -240,24 +248,36 @@ import {
             }
           </ul>
           @if (truncatedIssues()) {
-            <p class="spec-note">Showing first {{ displayedIssues().length }} issues.</p>
+            <button type="button" class="retry-btn" (click)="showAllIssues.set(!showAllIssues())">
+              {{ showAllIssues() ? 'Show first 8' : 'Show all ' + validationIssues().length + ' issues' }}
+            </button>
           }
         }
         @if (validationDone() && errorCount() > 0) {
           <p class="spec-note warn">
-            Errors were found. You can still create the table and fix them in the editor.
+            Correct the errors and re-validate before creating the table.
           </p>
         }
       </div>
 
-      <!-- Wizard field completion status -->
-      <div class="validation-status" [class.valid]="wizardState.isAllValid()" [class.invalid]="!wizardState.isAllValid()">
-        @if (wizardState.isAllValid()) {
+      <div class="validation-status" aria-live="polite" [class.valid]="canCreate()" [class.invalid]="!canCreate() && !validationRunning()">
+        @if (canCreate()) {
           <span class="status-icon">&#10003;</span>
-          <span>All required fields are complete. Ready to create SDRF!</span>
+          <span>Checks complete. Ready to create SDRF! {{ warningCount() ? 'Review the warnings above.' : '' }}</span>
+        } @else if (!wizardState.isAllValid()) {
+          <span>Complete the previous steps before creating the table.</span>
+        } @else if (!previewTable()) {
+          <span>Could not generate the preview. Check the template and file assignments.</span>
+        } @else if (validationRunning()) {
+          <span>Checking the current table. Please wait…</span>
+        } @else if (validationFailed()) {
+          <span>Validation unavailable. Retry before creating the table.</span>
+        } @else if (errorCount()) {
+          <span>Resolve the errors above before creating the table.</span>
+        } @else if (validationDone() && !validationComplete()) {
+          <span>Some checks are still pending. Review the unchecked rules above and re-validate.</span>
         } @else {
-          <span class="status-icon">!</span>
-          <span>Please complete all required steps before creating.</span>
+          <span>The current table has not been validated. Re-validate before creating.</span>
         }
       </div>
     </div>
@@ -493,6 +513,7 @@ import {
     }
 
     .issue-list {
+      overflow-wrap: anywhere;
       margin: 10px 0 0;
       padding-left: 18px;
       font-size: 12px;
@@ -586,7 +607,6 @@ export class ReviewCreateComponent {
   readonly wizardState = inject(WizardStateService);
   private readonly generator = inject(WizardGeneratorService);
   private readonly exporter = new SdrfExportService();
-  private readonly validator = inject(PyodideValidatorService);
 
   readonly state = this.wizardState.state;
   protocolSummary(name: string): string {
@@ -604,12 +624,14 @@ export class ReviewCreateComponent {
 
   readonly validationRunning = signal(false);
   readonly validationDone = signal(false);
+  readonly validationComplete = signal(false);
   readonly validationFailed = signal(false);
   readonly validationErrorMessage = signal('');
   readonly validationIssues = signal<ValidationError[]>([]);
 
   private lastValidatedKey = '';
   private validationRequest = 0;
+  private readonly validatedKey = signal<string | null>(null);
 
   private readonly templateService = inject(TemplateService);
 
@@ -636,9 +658,15 @@ export class ReviewCreateComponent {
     this.validationIssues().filter(i => i.level === 'warning').length
   );
 
-  readonly displayedIssues = computed(() => this.validationIssues().slice(0, 8));
+  readonly showAllIssues = signal(false);
+  readonly displayedIssues = computed(() => this.showAllIssues() ? this.validationIssues() : this.validationIssues().slice(0, 8));
 
   readonly truncatedIssues = computed(() => this.validationIssues().length > 8);
+
+  readonly canCreate = computed(() => this.wizardState.canCreate()
+    && this.validationDone() && this.validationComplete() && !this.validationRunning()
+    && !this.validationFailed() && this.errorCount() === 0
+    && this.validatedKey() === this.validationKey());
 
   private layerLabel(layer: string): string {
     return (this.state().selectedTemplates || []).filter(ref => this.templateService.getTemplateInfo(ref.name)?.layer === layer)
@@ -674,8 +702,17 @@ export class ReviewCreateComponent {
   constructor() {
     effect(() => {
       const table = this.previewTable();
-      if (!table || !this.wizardState.isAllValid()) return;
-      const key = JSON.stringify([table.metadata?.templateSnapshotId, table.columns, table.sampleCount]);
+      if (!table || !this.wizardState.isAllValid()) {
+        this.validationRequest++;
+        this.lastValidatedKey = '';
+        this.validatedKey.set(null);
+        this.validationRunning.set(false);
+        this.validationDone.set(false);
+        this.validationFailed.set(false);
+        this.validationIssues.set([]);
+        return;
+      }
+      const key = this.validationKey();
       if (key !== this.lastValidatedKey) {
         this.lastValidatedKey = key;
         void this.runValidation();
@@ -683,33 +720,53 @@ export class ReviewCreateComponent {
     });
   }
 
+  private validationKey(): string {
+    const table = this.previewTable();
+    const { aiLockedFields, annotationChanges, ...inputs } = this.state();
+    return JSON.stringify([inputs, table?.columns, table?.sampleCount]);
+  }
+
   async runValidation(): Promise<void> {
     const table = this.previewTable();
     if (!table) return;
     const request = ++this.validationRequest;
-    const key = JSON.stringify([table.metadata?.templateSnapshotId, table.columns, table.sampleCount]);
-    const isCurrent = () => request === this.validationRequest && key === JSON.stringify([this.previewTable()?.metadata?.templateSnapshotId, this.previewTable()?.columns, this.previewTable()?.sampleCount]);
+    const key = this.validationKey();
+    const isCurrent = () => request === this.validationRequest && key === this.validationKey();
 
+    this.validatedKey.set(null);
+    this.showAllIssues.set(false);
     this.validationRunning.set(true);
     this.validationDone.set(false);
+    this.validationComplete.set(false);
     this.validationIssues.set([]);
     this.validationFailed.set(false);
     this.validationErrorMessage.set('');
 
     try {
       const tsv = this.exporter.exportToTsv(table);
+      const local = checkGeneratedTsv(this.state(), tsv);
+      this.validationIssues.set(local);
+      if (local.some(issue => issue.level === 'error')) {
+        this.validationDone.set(true);
+        return;
+      }
       const snapshotId = this.state().templateSnapshotId;
       if (!snapshotId) throw new Error('Template snapshot is missing. Return to template selection.');
-      const errors = await this.templateService.validateTable(snapshotId, this.state().selectedTemplates || [], tsv);
+      const report = await this.templateService.validateTableReport(snapshotId, this.state().selectedTemplates || [], tsv);
 
       if (!isCurrent()) return;
-      this.validationIssues.set(errors);
+      const issues = [...local, ...report.issues];
+      if (!report.valid && !issues.some(i => i.level === 'error')) {
+        issues.push({level:'error', message:'Template validation failed.', column:null, row:-1, value:null, suggestion:null});
+      }
+      this.validationIssues.set(issues);
+      this.validationComplete.set(report.complete);
       this.validationDone.set(true);
+      if (report.valid && report.complete) this.validatedKey.set(key);
     } catch (err) {
       if (!isCurrent()) return;
       this.validationFailed.set(true);
       this.validationDone.set(false);
-      this.validationIssues.set([]);
       this.validationErrorMessage.set(
         err instanceof Error ? err.message : 'Validation service unavailable'
       );
@@ -732,7 +789,16 @@ export class ReviewCreateComponent {
     return part.label;
   }
 
+  attributeSummary(key: string): string {
+    const name = `characteristics[${key}]`;
+    const choices = this.state().characteristicChoices[name] || [];
+    if (choices.length) return choices.map(c => c.value).join(' · ');
+    if (key === 'organism') return this.state().organism?.label || 'Not set';
+    return key === 'disease' ? this.getDiseaseLabel() : this.getOrganismPartLabel();
+  }
+
   onCreate(): void {
+    if (!this.canCreate()) return;
     const table = this.previewTable();
     if (table) {
       this.createTable.emit(table);

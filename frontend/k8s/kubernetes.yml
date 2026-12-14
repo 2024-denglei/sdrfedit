@@ -3,6 +3,15 @@
 # No metadata.namespace fields on purpose -- the namespace comes from the
 # `-n` flag at apply time, not the manifest, matching pride-archive-api's
 # .kubernetes.yml convention. For a manual deploy see deploy.sh.
+# This ingress serves the backend on the same site under a separate prefix.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sdrf-editor-runtime
+data:
+  sdrf-config.js: |
+    window.__SDRF_ASSISTANT_URL__ = "/pride/services/sdrf-assistant";
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -36,6 +45,10 @@ spec:
         runAsUser: 1000
         runAsGroup: 1000
         fsGroup: 1000
+      volumes:
+        - name: runtime-config
+          configMap:
+            name: sdrf-editor-runtime
       containers:
         - name: sdrf-editor
           # $FRONTEND_IMAGE is commit-SHA tagged (see ../../.gitlab-ci.yml),
@@ -43,6 +56,11 @@ spec:
           # each deploy pins the exact image the pride-deploy branch built.
           image: $FRONTEND_IMAGE
           imagePullPolicy: Always
+          volumeMounts:
+            - name: runtime-config
+              mountPath: /usr/share/nginx/html/pride/services/sdrf-editor/assets/sdrf-config.js
+              subPath: sdrf-config.js
+              readOnly: true
           ports:
             - name: http
               containerPort: 8080

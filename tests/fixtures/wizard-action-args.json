@@ -1296,14 +1296,14 @@
     "valid": false
   },
   {
-    "name": "bad scoped tolerance",
+    "name": "tolerance string defers value validation to YAML",
     "op": "setProtocolValue",
     "args": [
       "comment[precursor mass tolerance]",
       "10",
       "all"
     ],
-    "valid": false
+    "valid": true
   },
   {
     "name": "multiple instrument values",

@@ -2,16 +2,16 @@
 
 The two concerns deliberately have separate functions so the assistant can
 inspect project-level metadata without also downloading and returning a large
-file listing. The frontend also fetches raw file names directly in
-``src/app/core/services/pride-archive.service.ts``.
+file listing. The wizard and assistant share this catalogue through the session store.
 """
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any
 
-from .http import ToolHttpError, get_json
+from .http import ToolHttpError, UpstreamTimeout, get_json
 
 PRIDE_API_BASE = "https://www.ebi.ac.uk/pride/ws/archive/v3"
 PROJECT_URL = "https://www.ebi.ac.uk/pride/archive/projects/{accession}"
@@ -122,9 +122,23 @@ def _is_raw(name: str, category: str | None) -> bool:
 async def fetch_raw_files(accession: str) -> dict:
     """Raw / acquisition file names for a project."""
     accession = normalize_accession(accession)
-    payload = await get_json(f"{PRIDE_API_BASE}/projects/{accession}/files/all", timeout=60.0)
+    # Leave room for the HTTP client's three attempts within the browser deadline.
+    try:
+        payload = await asyncio.wait_for(
+            get_json(f"{PRIDE_API_BASE}/projects/{accession}/files/all", timeout=15.0),
+            timeout=50.0,
+        )
+    except asyncio.TimeoutError as exc:
+        raise UpstreamTimeout(f"PRIDE file lookup timed out for {accession}.") from exc
 
-    entries = payload if isinstance(payload, list) else payload.get("_embedded", {}).get("files", payload.get("files", []))
+    entries = payload
+    if isinstance(payload, dict):
+        embedded = payload.get("_embedded")
+        entries = embedded.get("files") if isinstance(embedded, dict) else None
+        if entries is None:
+            entries = payload.get("files")
+    if not isinstance(entries, list):
+        raise ToolHttpError("PRIDE returned an invalid file list.")
     raw_names: list[str] = []
     file_urls: dict[str, str] = {}
     all_count = 0
@@ -134,7 +148,13 @@ async def fetch_raw_files(accession: str) -> dict:
             continue
         all_count += 1
         name = entry.get("fileName") or entry.get("name") or ""
-        if name and _is_raw(name, entry.get("fileCategory", {}).get("value") if isinstance(entry.get("fileCategory"), dict) else entry.get("fileCategory")):
+        if not isinstance(name, str) or not name.strip():
+            continue
+        name = name.strip()
+        category = entry.get("fileCategory")
+        if isinstance(category, dict):
+            category = category.get("value")
+        if _is_raw(name, str(category or "")):
             raw_names.append(name)
             for location in entry.get("publicFileLocations") or []:
                 url = location.get("value", "") if isinstance(location, dict) else location

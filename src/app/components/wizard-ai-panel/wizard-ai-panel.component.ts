@@ -1,4 +1,6 @@
 import { actionHistoryFeedback } from '../../core/services/assistant/action-history';
+import { fetchPrideRawFileNames, isValidPxdAccession, type PrideCatalogue } from '../../core/services/pride-archive.service';
+import { verifiedPrideActions } from '../../core/utils/pride-import';
 import { effectiveTurnCards } from '../../core/utils/auto-annotation';
 /**
  * Wizard AI Assistant Panel
@@ -184,15 +186,17 @@ const DEFAULT_WIDTH = 400;
               Start the backend (see <code>backend/README.md</code>) and make sure an LLM is
               configured in <code>backend/.env</code>.
             </p>
-            <label class="url-label">
-              Backend URL
-              <input
-                type="text"
-                [(ngModel)]="baseUrlDraft"
-                placeholder="http://localhost:8000"
-                (keydown.enter)="saveBaseUrl()"
-              />
-            </label>
+            @if (!api.deploymentConfigured) {
+              <label class="url-label">
+                Backend URL
+                <input
+                  type="text"
+                  [(ngModel)]="baseUrlDraft"
+                  placeholder="Leave blank for this site"
+                  (keydown.enter)="saveBaseUrl()"
+                />
+              </label>
+            }
             <button class="btn-secondary" (click)="saveBaseUrl()">Retry connection</button>
           </div>
         } @else {
@@ -1988,8 +1992,22 @@ export class WizardAiPanelComponent implements OnInit, OnDestroy {
     this.markAdvised(5);
     await this.autoAnnotation.start({
       abort: () => this.api.abort(),
-      request: async (step, runId) => {
+      request: async (step, runId, signal) => {
         if (generation !== this.viewGeneration) throw new Error('Conversation changed.');
+        const verifyFiles = WIZARD_STEPS[step].id === 'runs-files' && !!accession && isValidPxdAccession(accession);
+        const files = this.wizardState.getState().dataFiles;
+        let catalogue: Promise<PrideCatalogue> | undefined;
+        const loadFiles = () => catalogue ??= fetchPrideRawFileNames(accession!, {
+          baseUrl: this.api.baseUrl, sessionId: this.sessionId, signal,
+          onProgress: message => this.autoAnnotation.progress.set(message),
+        });
+        // Prime the same session the backend replays to the model. A partial manual
+        // pool needs a lookup only if the proposed assignments add more files.
+        if (verifyFiles && !files.length) {
+          const result = await loadFiles();
+          signal.throwIfAborted();
+          this.autoAnnotation.progress.set(`Found ${result.fileNames.length} RAW files for ${accession}. Preparing groups…`);
+        }
         const file = first ? attachment : undefined;
         first = false;
         const prompt = [initial ? `Annotation request: ${initial}` : '',
@@ -2000,6 +2018,11 @@ export class WizardAiPanelComponent implements OnInit, OnDestroy {
           focusStep: WIZARD_STEPS[step].id as AssistantStepId, mode: 'step', auto: true,
           autoLabel: `Auto annotation · Step ${step + 1}: ${WIZARD_STEPS[step].title}`,
           attachment: file, skill, accession, automationRunId: runId,
+          prepareActions: verifyFiles ? async actions => {
+            const prepared = await verifiedPrideActions(actions, files, loadFiles);
+            signal.throwIfAborted();
+            return prepared;
+          } : undefined,
         });
         if (!result) throw new Error('Could not start automatic assistant turn.');
         return result;
@@ -2158,6 +2181,7 @@ export class WizardAiPanelComponent implements OnInit, OnDestroy {
       modelPrompt?: string;
       accession?: string | null;
       automationRunId?: string;
+      prepareActions?: (actions: WizardAction[]) => Promise<WizardAction[]>;
     } = {}
   ): Promise<AutoTurn | undefined> {
     if (this._busy() || (this.autoAnnotation.active() && !options.automationRunId)) return;
@@ -2310,8 +2334,11 @@ export class WizardAiPanelComponent implements OnInit, OnDestroy {
             break;
           case 'done':
             if (options.automationRunId) {
+              const actions = options.prepareActions && !streamError
+                ? await options.prepareActions(event.result.actions) : event.result.actions;
+              if (generation !== this.viewGeneration || requestSequence !== this.requestSequence) return;
               automaticTurn = {
-                cards: this.registerActions(event.result.actions, options.automationRunId),
+                cards: this.registerActions(actions, options.automationRunId),
                 report: event.result.automation,
               };
             }

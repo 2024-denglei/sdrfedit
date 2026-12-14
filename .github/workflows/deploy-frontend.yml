@@ -19,7 +19,12 @@ jobs:
     steps:
       - name: Deploy over SSH
         uses: appleboy/ssh-action@v1.2.2
+        env:
+          SDRF_SITE_HOST: ${{ vars.SDRF_SITE_HOST }}
+          SDRF_WEB_ROOT: ${{ vars.SDRF_WEB_ROOT }}
+          SDRF_RUNTIME_CONFIG: ${{ vars.SDRF_RUNTIME_CONFIG }}
         with:
+          envs: SDRF_SITE_HOST,SDRF_WEB_ROOT,SDRF_RUNTIME_CONFIG
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_KEY }}
@@ -27,6 +32,7 @@ jobs:
           script_stop: true
           script: |
             set -euo pipefail
+            : "${SDRF_SITE_HOST:?Configure the SDRF_SITE_HOST repository variable before deploying}"
             cd /opt/sdrfedit
             git -c safe.directory=/opt/sdrfedit fetch origin main
             git -c safe.directory=/opt/sdrfedit diff --quiet

@@ -23,7 +23,6 @@ import { WizardStateService } from '../../core/services/wizard-state.service';
 import { ChatHistoryService } from '../../core/services/assistant/chat-history.service';
 import { WizardAutoAnnotationService } from '../../core/services/assistant/wizard-auto-annotation.service';
 import { SdrfTable } from '../../core/models/sdrf-table';
-import { WizardGeneratorService } from '../../core/services/wizard-generator.service';
 import { TemplateService } from '../../core/services/template.service';
 
 // Step components
@@ -146,7 +145,7 @@ import { WizardAiPanelComponent } from '../wizard-ai-panel/wizard-ai-panel.compo
           } @else {
             <button
               class="btn btn-primary btn-create"
-              [disabled]="!wizardState.canCreate()"
+              [disabled]="!wizardState.canCreate() || !review()?.canCreate()"
               (click)="onCreateClick()"
             >
               Create SDRF
@@ -476,7 +475,7 @@ export class SdrfWizardComponent implements OnInit {
 
   readonly wizardState = inject(WizardStateService);
   readonly autoAnnotation = inject(WizardAutoAnnotationService);
-  private readonly generator = inject(WizardGeneratorService);
+  readonly review = viewChild(ReviewCreateComponent);
   readonly templateService = inject(TemplateService);
   private readonly chatHistory = inject(ChatHistoryService);
 
@@ -522,12 +521,11 @@ export class SdrfWizardComponent implements OnInit {
 
   onCreateClick(): void {
     if (this.autoAnnotation.active()) return;
-    const table = this.generator.generate(this.wizardState.getState());
-    this.onCreate(table);
+    this.review()?.onCreate();
   }
 
   onCreate(table: SdrfTable): void {
-    if (this.autoAnnotation.active()) return;
+    if (this.autoAnnotation.active() || !this.review()?.canCreate()) return;
     this.autoAnnotation.clear();
     this.complete.emit(table);
     this.chatHistory.clearActiveWizard();

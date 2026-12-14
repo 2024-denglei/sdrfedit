@@ -28,7 +28,7 @@ export function describeActionFailure(card: WizardActionCard, error: unknown): A
       allowedValues: LABEL_CONFIGS.map(config => config.id),
       allowedLabelsByKit: Object.fromEntries(LABEL_CONFIGS.map(config => [config.id, [...config.labels]])), contract };
   }
-  if (/existing candidates or file assignments are protected/.test(message)) {
+  if (/existing candidates or file assignments are protected|AI edits are locked/.test(message)) {
     return { code: 'EVIDENCE_OR_STATE_REQUIRED', message, repairable: false, contract };
   }
   // Missing scientific evidence/candidates must not be invented to pass validation.

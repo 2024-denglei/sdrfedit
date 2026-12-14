@@ -1,3 +1,4 @@
+import { newWizardId } from './wizard-id';
 import type { ProtocolField, ProtocolValue, WizardState } from '../models/wizard';
 import { protocolColumns, protocolField, protocolChoiceForFile, protocolValueError, protocolValueLabel } from './protocol-fields';
 
@@ -47,7 +48,7 @@ export function planProtocolValue(state: WizardState, name: string, value: Proto
   const preview = `${name}\nApply to ${scopeLabel}\n${[...before].map(([label, count]) => `${label} (${count} files)`).join('; ') || 'No files yet'} → ${empty ? 'Clear field' : protocolValueLabel(value)}${scope === 'all' ? '\nReplaces this field’s assignments for all files.' : '\nOther files and other fields are preserved.'}`;
   if (empty) return { field: { choices: [], assignments: {} }, preview };
   const existing = field.choices.find(choice => protocolValueKey(choice.value) === protocolValueKey(value));
-  const id = existing?.id ?? crypto.randomUUID();
+  const id = existing?.id ?? newWizardId();
   const choices = existing ? field.choices : [...field.choices, { id, value: structuredClone(value) }];
   if (scope === 'all') return { field: { choices, allChoiceId: id, assignments: {} }, preview };
   const selected = new Set(scope);

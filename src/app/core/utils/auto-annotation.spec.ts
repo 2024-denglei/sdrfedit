@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { autoAnnotationStartStep, runAutoAnnotation, orderAutoCards, type AutoAnnotationPorts, type AutoTurn } from './auto-annotation.ts';
+import { newWizardId } from './wizard-id.ts';
 import type { WizardActionCard } from '../models/assistant.ts';
 
 function card(op = 'setSampleCount', value: unknown = 2): WizardActionCard {
@@ -569,4 +570,11 @@ it('latest complete factor definition replaces old ones before applying; scoped/
   assert.equal(result.status,'complete');
   // An explicit empty list is also a full replacement, not a merge.
   assert.deepEqual(orderAutoCards([latest,card('setFactors',[])]).map(c=>c.action.args),[[[]]]);
+});
+
+it('generates distinct mapping IDs on HTTP LAN pages without randomUUID', t => {
+  const getRandomValues = globalThis.crypto.getRandomValues.bind(globalThis.crypto);
+  t.mock.getter(globalThis, 'crypto', () => ({ getRandomValues }));
+  const ids = new Set(Array.from({length: 32}, () => newWizardId()));
+  assert.equal(ids.size, 32);
 });

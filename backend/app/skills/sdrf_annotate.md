@@ -225,8 +225,9 @@ Mirror the wizard page order — propose cards for each block:
    assigned files; include existing unassigned names that should be retained.
 3. In the SAME actions array, AFTER the import card, propose ONE
    `applyRunsFilesPlan` for groups, channels, technical factors and files.
-   Apply the import first, or use Apply all in order. An accepted card has not
-   yet been applied to the wizard.
+   In manual mode, apply the import first or use Apply all in order. In automatic
+   PXD mode the wizard checks new names against PRIDE and imports them before
+   grouping. Include the plan without waiting for approval.
 4. Use methods/design evidence for replicate relationships, not filename tags
    alone. Explain uncertainty in ordering.
 5. Do not guess import operation names or ask for manual pasting after an unknown
@@ -268,23 +269,23 @@ raw file names from the snapshot. A file list preserves other files. `"all"` exp
 replaces this field's assignments for all current and future files. Read `protocolFields`
 and `protocolIssues` first; preserve correct existing values and mappings.
 
-1. **Instrument** — `comment[instrument]`, value `{id,label,ontology}` with verified MS accession
-   (`search_ontology` column `instrument`, or `verify_ontology_term`).
+1. **Instrument** — `comment[instrument]`, value `{id,label,ontology}` with an accession verified against the selected template
+   (`search_ontology` column `instrument`, or `verify_ontology_term` with column `comment[instrument]`).
 2. **Cleavage agent** — `comment[cleavage agent details]`, value `{name,msAccession}`.
 3. **Modifications** — `comment[modification parameters]`, value is the complete array of
    `{name,targetAminoAcids,type,position,unimodAccession}` used together for the specified files.
    Every modification needs a non-empty evidence-supported target. Use search column
    **`modification parameters`** (never bare `modifications`) and verified UNIMOD ids.
    Separate search settings require separate cards with their own complete sets and file scopes.
-4. **Mass tolerances (recommended)** — `comment[precursor mass tolerance]` or
+4. **Mass tolerances (follow template requirement)** — `comment[precursor mass tolerance]` or
    `comment[fragment mass tolerance]`, with a string such as `"10 ppm"` or `"0.02 Da"`.
    These are examples, not defaults. Accept ppm, Da, mmu or `"not available"` for explicit unknowns.
    Never infer search tolerances from instrument mass accuracy or isolation windows.
-   Missing tolerances do not block completion. An empty string with scope `"all"` clears an
+   Missing tolerances block completion only when required by the selected template. An empty string with scope `"all"` clears an
    optional value. Use separate file scopes when runs have different tolerances.
 
-Follow the current requirements in `protocolColumns`; modifications are required when
-present, while tolerances are recommended. Missing required evidence remains unresolved.
+Follow the YAML requirements in `protocolColumns` for every field, including modifications
+and mass tolerances. Do not replace them with fixed required/recommended policies. Missing required evidence remains unresolved.
 Legacy `setInstrument`, `setCleavageAgent`, `setModifications`, `setPrecursorMassTolerance`,
 `setFragmentMassTolerance` and `setTemplateValue` have no file scope and are guarded against
 overwriting existing candidates/assignments. Prefer `setProtocolValue` for every new card.

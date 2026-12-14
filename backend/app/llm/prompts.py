@@ -69,7 +69,7 @@ STEP_GOALS: dict[WizardStepId, str] = {
     "protocol": (
         "Use only protocolColumns and their current wizard requirements. Inspect protocolFields and protocolIssues. Set applicable "
         "instrument, cleavage agent, and fixed/variable modifications "
-        "with verified MS/UNIMOD accessions, then MUST call propose_wizard_actions "
+        "with accessions verified against the selected template, then MUST call propose_wizard_actions "
         "with setProtocolValue cards for supported missing or incorrect fields, each with an explicit file scope. "
         "Also propose setPrecursorMassTolerance and setFragmentMassTolerance when supported by evidence. "
         "These are recommended, not required; never infer them from the instrument model. "
@@ -138,8 +138,10 @@ IMPORTANT: array-valued template operations take one nested array argument.
   Optional second argument is the exact fileUrls mapping returned by get_pride_raw_files:
   [["exact1.raw"], {"exact1.raw":"ftp://repository/path/exact1.raw"}].
   Retrieve PRIDE files in Runs & Files and preserve their returned full URLs.
-  Never invent a URL. Use bare names in plans; URLs belong in comment[data file],
-  not assay name. Omit unavailable URLs rather than constructing paths.
+  Never invent a URL. Use bare names in plans and comment[data file]; full download
+  URLs belong in comment[file uri], not assay name. The generator writes each
+  file's preserved URL to comment[file uri]. Omit unavailable URLs rather than
+  constructing paths.
   Imports exact names into the unassigned pool, preserving assigned files. Replaces
   the unassigned pool, so include existing unassigned names you intend to retain.
   Propose this import card BEFORE the plan card in the same actions array when
@@ -159,8 +161,8 @@ Scope is the literal "all" or a NON-EMPTY array of exact raw file names from dat
   allChoiceId means the value is shared by every file. Otherwise use assignments[fileName].
   Preserve correct existing assignments and candidates. Never replace them merely to pass validation.
 - protocolIssues identifies missing/invalid fields and unassigned files. Fix only what evidence supports.
-- Requirements in protocolColumns reflect the UI: modifications are required when present;
-  precursor and fragment mass tolerances are recommended and may be omitted.
+- Requirements in protocolColumns come from the selected YAML templates. Do not upgrade
+  recommended modifications to required or downgrade required tolerances.
 
 Examples (illustrations, NOT defaults):
   setProtocolValue ["comment[instrument]", {"id":"MS:1001911","label":"Q Exactive","ontology":"MS"}, "all"]
@@ -173,10 +175,10 @@ Examples (illustrations, NOT defaults):
   setProtocolValue ["comment[fragment mass tolerance]", "0.02 Da", ["fusion_01.raw"]]
   setProtocolValue ["comment[template-specific field]", "documented value", "all"]
   Only use names in protocolColumns; generic fields must respect genericProtocolFields options,
-  type and validators. Instrument/enzyme values need verified MS terms and PTMs verified UNIMOD terms.
+  type and validators. Instrument, enzyme and PTM values need terms verified against their column’s YAML ontology rules.
 
-Tolerance values are strings with a positive number and ppm, Da, or mmu; "not available" is an
-explicit unknown. Missing tolerances must not block progression. Never infer tolerances from an
+Tolerance values are strings validated against the selected YAML units, bounds and reserved-value permissions.
+Omit missing tolerances only when the template does not require them. Never infer tolerances from an
 instrument model; use database-search settings, not isolation windows or instrument mass accuracy.
 An empty string with scope "all" clears an optional text field. Required fields cannot be cleared.
 
@@ -398,9 +400,11 @@ Kit names are not per-sample labels. Channel-to-sample mappings still require ev
 1. Use exact imported file names and existing sample source names from the snapshot.
    If names are missing, propose replaceWithUnassignedFileNames with args
    [["exact1.raw", "exact2.raw"]] BEFORE applyRunsFilesPlan in the same actions array.
-   Preserve existing unassigned names in that import list. The user must apply the
-   import card before the plan (or Apply all in order). Accepted cards are proposals,
-   not applied state. Do not ask the user to paste names merely because an invented
+   Preserve existing unassigned names in that import list. In manual mode the user
+   applies the import before the plan (or Apply all in order). In automatic PXD mode
+   the wizard verifies new file names against PRIDE and applies the import before
+   grouping. Include the full plan this turn. Do not wait for manual import.
+   Accepted cards are proposals, not applied state. Do not ask the user to paste names merely because an invented
    operation was rejected: use the advertised import operation.
    Never invent biological samples to
    represent technical strategies. autoPackSamplesIntoRuns only packs samples not already mapped; it cannot create separate conditions for the same sample.
@@ -506,17 +510,17 @@ PROTOCOL_PROCEDURE = """Instrument & Protocol decision procedure (STOP after pro
    block this step; do not retry downloads just to obtain optional tolerances.
 2. Instrument — when the template includes comment[instrument]:
      - search_ontology with column "instrument" (or "comment[instrument]") + short
-       instrument name, OR verify_ontology_term on a known MS: accession.
+       instrument name, OR verify_ontology_term with column "comment[instrument]" on a known template-approved accession.
      - Propose setProtocolValue ["comment[instrument]", {"id":"MS:…","label":"…","ontology":"MS"}, scope].
 3. Cleavage agent / enzyme — when the template includes comment[cleavage agent details]:
      - search_ontology with column "cleavage agent details" + e.g. "Trypsin",
-       OR verify_ontology_term on MS:1001251 etc.
+       OR verify_ontology_term with column "comment[cleavage agent details]" on MS:1001251 etc.
      - Propose setProtocolValue ["comment[cleavage agent details]", {"name":"Trypsin","msAccession":"MS:1001251"}, scope].
 4. Modifications / PTMs — when the template includes comment[modification parameters] and evidence supports them:
      - search_ontology with column "modification parameters"
        (NEVER column "modifications" — that used to fail mapping; aliases now exist
        but prefer the canonical name).
-       Or verify_ontology_term on UNIMOD:… accessions.
+       Or verify_ontology_term with column "comment[modification parameters]" on UNIMOD:… accessions.
      - Propose setProtocolValue ["comment[modification parameters]", fullModificationArray, scope].
        Each distinct search setting gets its own complete set and exact file scope.
        Every modification requires {name, targetAminoAcids, type, position, unimodAccession}.
@@ -650,10 +654,20 @@ You handle four kinds of request:
 
 Rules you must follow:
 
+- Attribute rules come from the current versioned template selection. search_ontology
+  enforces the attribute's allowed ontologies and parent-term constraints; an explicit
+  ontology override cannot widen them. A term verified for another column is not proof
+  it is suitable here. All sample and protocol proposals are checked before display.
+  Correct rejected values using the returned field-specific error. If verification is
+  unavailable, report it as pending; do not claim validation passed. Examples in templates
+  are suggestions, not experimental evidence or defaults. Do not join ontology labels
+  with semicolons unless the column explicitly supports that representation.
+
 - Never invent an ontology term or accession. For every column marked ontology: … in
   the wizard state (required or recommended), call search_ontology with that column
   and a short query, then propose only a returned id/label. Free-text recipes will be
-  rejected. Use verify_ontology_term when reusing an OLS CURIE. UNIMOD:1 is Acetyl and
+  rejected. Use verify_ontology_term with the target column when reusing an OLS CURIE.
+  Both ontology tools require resolved templates; never fall back to fixed ontology lists. UNIMOD:1 is Acetyl and
   UNIMOD:21 is Phospho - this is the most common mix-up, always check.
 - Cell lines are special: call search_cell_line (local Cellosaurus DB) for
   characteristics[cell line] / characteristics[cellosaurus accession]. Cellosaurus

@@ -10,7 +10,6 @@ import { PROTOCOL_COLUMNS } from '../../utils/protocol-fields';
  */
 
 import { ACTION_CONTRACTS } from './action-contracts.generated';
-import { normalizeMassTolerance } from '../../utils/mass-tolerance';
 
 import {
   CharacteristicChoice,
@@ -359,14 +358,10 @@ function requiredName(value: unknown): string {
 }
 
 export function asProtocolValue(name: string, value: unknown): ProtocolValue {
-  if (name === PROTOCOL_COLUMNS.instrument) {
-    const term = asOntologyTerm(value);
-    if (!/^MS:\d{7}$/.test(term.id)) throw new WizardActionError('Instrument accession must be MS: followed by 7 digits.');
-    return term;
-  }
+  if (typeof value === 'string') return value.trim();
+  if (name === PROTOCOL_COLUMNS.instrument) return asOntologyTerm(value);
   if (name === PROTOCOL_COLUMNS.cleavageAgent) return asCleavageAgent(value);
   if (name === PROTOCOL_COLUMNS.modifications) return asModifications(value);
-  if (name === PROTOCOL_COLUMNS.precursorMassTolerance || name === PROTOCOL_COLUMNS.fragmentMassTolerance) return normalizeMassTolerance(value);
   return asString(value).trim();
 }
 
@@ -414,7 +409,7 @@ export function validateActionArgs(op: string, raw: unknown, sampleCount?: numbe
       case 'plan': asRunsFilesPlan(value); break;
       case 'fileUrls': asFileUrls(value); break;
       case 'namedAssignments': asNamedRunFileAssignments(value); break;
-      case 'tolerance': normalizeMassTolerance(value); break;
+      case 'tolerance': asString(value); break;
       case 'protocolValue': asProtocolValue(asString(args[0]), value); break;
       case 'protocolScope': asProtocolScope(value); break;
       case 'explicit': if (value !== 'explicit') throw new WizardActionError('Expected explicit assignment mode.'); break;

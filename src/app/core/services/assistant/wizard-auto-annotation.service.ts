@@ -1,10 +1,10 @@
+import { checkGeneratedTsv } from '../../utils/generation-consistency';
 import { protocolCompletionErrors } from '../../utils/protocol-fields';
 import { Injectable, computed, inject, signal } from '@angular/core';
 import type { WizardActionCard } from '../../models/assistant';
 import {
-  WizardState, WIZARD_STEPS, factorDefinitionErrors, getSampleTemplateId,
-  getSpecialtyCharacteristicKey, isWizardSkippedCharacteristic,
-  resolveFactorValue, factorCandidates, resolveRunFactorValue,
+  WizardState, WIZARD_STEPS, sampleCompletionErrors, fileIdentityError,
+  factorCandidates, resolveRunFactorValue,
 } from '../../models/wizard';
 import { autoAnnotationStartStep, runAutoAnnotation, waitForAutoTask, type AutoTurn, type AutoValidation,
   type AutoRepairRequest, type AutoRepairEvent, type AutoBatchFailure } from '../../utils/auto-annotation';
@@ -17,7 +17,7 @@ import { describeActionFailure } from './wizard-action-repair';
 
 interface Checkpoint { state: WizardState; step: number }
 export interface AutoAnnotationCallbacks {
-  request(step: number, runId: string): Promise<AutoTurn>;
+  request(step: number, runId: string, signal: AbortSignal): Promise<AutoTurn>;
   repair(request: AutoRepairRequest, runId: string): Promise<AutoTurn>;
   repairEvent(event: AutoRepairEvent): void;
   record(cards: WizardActionCard[], applied: boolean, error?: string, failure?: AutoBatchFailure): void;
@@ -44,9 +44,9 @@ export class WizardAutoAnnotationService {
   readonly canUndo = computed(() => !this.active() && !!this.undoPoint()
     && this.undoPoint()!.fingerprint === this.stateFingerprint());
   readonly downloadable = computed(() => !this.active() && !!this.result()
-    && this.result()!.fingerprint === this.stateFingerprint());
+    && this.result()!.fingerprint === this.exportFingerprint());
   readonly resultChanged = computed(() => this.status() === 'complete' && !!this.result()
-    && this.result()!.fingerprint !== this.stateFingerprint());
+    && this.result()!.fingerprint !== this.exportFingerprint());
   private resumePoint: { step: number; appliedFingerprint?: string } | null = null;
   private controller: AbortController | null = null;
   private abortRequest: (() => void) | null = null;
@@ -57,6 +57,12 @@ export class WizardAutoAnnotationService {
 
   private stateFingerprint(): string {
     return JSON.stringify(this.wizard.getState());
+  }
+
+  private exportFingerprint(): string {
+    // Review-only changes should not invalidate an already checked download.
+    const { annotationChanges, aiLockedFields, ...data } = this.wizard.getState();
+    return JSON.stringify(data);
   }
 
   private checkpoint(): Checkpoint {
@@ -96,7 +102,7 @@ export class WizardAutoAnnotationService {
           throw new Error(`Cannot enter step ${step + 1}: the preceding wizard step is incomplete.`);
         }
       },
-      request: step => callbacks.request(step, runId),
+      request: step => callbacks.request(step, runId, controller.signal),
       repair: request => callbacks.repair(request, runId),
       describeFailure: describeActionFailure,
       repairEvent: callbacks.repairEvent,
@@ -186,36 +192,10 @@ export class WizardAutoAnnotationService {
     if (step === 0 && !this.wizard.isStep1Valid()) {
       errors.push('Select a compatible technology/sample/experiment template combination and a positive biological sample count.');
     }
-    if (step === 1) {
-      const required = state.characteristicColumns.filter(c => c.requirement === 'required'
-        && !isWizardSkippedCharacteristic(c.name) && getSpecialtyCharacteristicKey(c.name) !== 'material type');
-      const names = required.map(c => c.name);
-      if (!state.effectiveColumns?.length) errors.push('Load the selected template columns before continuing.');
-      for (const name of names) {
-        if (!state.characteristicChoices[name]?.length) errors.push(`Add an evidence-supported value for ${name}.`);
-      }
-      errors.push(...factorDefinitionErrors(state));
-      if (!this.wizard.isFactorsDefined()) errors.push('Define study factors and candidates, or explicitly explain why the study has no factors.');
-    }
-    if (step === 1) {
-      if (!state.samples.length) errors.push('No biological samples are defined.');
-      for (const sample of state.samples) {
-        if (!sample.sourceName.trim()) errors.push(`Sample ${sample.index}: missing source name.`);
-        for (const column of state.characteristicColumns) {
-          if (column.requirement === 'required' && !isWizardSkippedCharacteristic(column.name)
-            && getSpecialtyCharacteristicKey(column.name) !== 'material type'
-            && (state.characteristicChoices[column.name]?.length ?? 0) >= 2
-            && !sample.characteristicValues?.[column.name]?.trim()) {
-            errors.push(`${sample.sourceName}: assign ${column.name}.`);
-          }
-        }
-        for (const factor of state.factors.filter(f => f.enabled && f.scope !== 'run')) {
-          if (!resolveFactorValue(state, sample, factor)) errors.push(`${sample.sourceName}: assign factor ${factor.name}.`);
-        }
-      }
-      if (!this.wizard.isStep3Valid() && !errors.length) errors.push('Correct sample characteristic and factor assignments to match their candidate values.');
-    }
+    if (step === 1) errors.push(...sampleCompletionErrors(state));
     if (step === 2 && !this.wizard.isRunsFilesValid()) {
+      const identityError = fileIdentityError(state.dataFiles);
+      if (identityError) errors.push(identityError);
       if (!state.dataFiles.length) errors.push('Import the actual raw file names.');
       for (const file of state.dataFiles) {
         if (!file.runId || !state.msRuns.some(r => r.id === file.runId)) errors.push(`${file.fileName}: assign to an existing MS run.`);
@@ -246,16 +226,25 @@ export class WizardAutoAnnotationService {
     const state = this.wizard.getState();
     const table = this.generator.generate(state);
     const tsv = this.exporter.exportToTsv(table);
-    this.result.set({ tsv, fingerprint: this.stateFingerprint() });
+    const fingerprint = this.exportFingerprint();
+    this.result.set({ tsv, fingerprint });
+    const local = checkGeneratedTsv(state, tsv);
+    this.warnings.set(local.filter(i => i.level === 'warning').map(i => [i.column, i.message].join(': ')));
+    const mismatches = local.filter(i => i.level === 'error');
+    if (mismatches.length) return { issues: mismatches.map(i => `${i.column || 'SDRF'}: ${i.message}`) };
     try {
       if (!state.templateSnapshotId) throw new Error('Missing template snapshot. Return to template selection.');
-      const issues = await waitForAutoTask(this.templates.validateTable(state.templateSnapshotId, state.selectedTemplates || [], tsv),
+      const report = await waitForAutoTask(this.templates.validateTableReport(state.templateSnapshotId, state.selectedTemplates || [], tsv),
         AbortSignal.any([signal, AbortSignal.timeout(60_000)]));
       if (signal.aborted) return { issues: ['Stopped'] };
-      this.warnings.set(issues.filter(issue => issue.level === 'warning').map(issue => issue.message));
+      if (fingerprint !== this.exportFingerprint()) return { issues: ['Wizard changed. Re-run validation.'] };
+      const issues = [...local, ...report.issues];
+      this.warnings.update(current => [...current, ...report.issues.filter(issue => issue.level === 'warning').map(issue => issue.message)]);
       const errors = issues.filter(issue => issue.level === 'error');
       return {
-        issues: errors.map(issue => `${issue.column || 'SDRF'}${issue.row >= 0 ? ` row ${issue.row + 1}` : ''}: ${issue.message}`),
+        issues: [...errors.map(issue => `${issue.column || 'SDRF'}${issue.row >= 0 ? ` row ${issue.row + 1}` : ''}: ${issue.message}`),
+          ...(!report.valid && !errors.length ? ['Template validation failed. Review the generated draft.'] : []),
+          ...(!report.complete ? ['Validation incomplete: ' + report.pendingRules.join(', ') + '. The generated file remains an unvalidated draft.'] : [])],
       };
     } catch (error) {
       return { issues: [`Final validation unavailable: ${error instanceof Error ? error.message : String(error)}. The generated file is an unvalidated draft.`] };

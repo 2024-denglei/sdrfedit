@@ -3,7 +3,7 @@ import type { WizardState } from '../models/wizard';
 
 // These are value adapters for existing controls, not template eligibility rules.
 const ADAPTED_COLUMNS = new Set([
-  'source name', 'assay name', 'comment[data file]', 'comment[technical replicate]',
+  'source name', 'assay name', 'comment[data file]', 'comment[file uri]', 'comment[technical replicate]',
   'comment[fraction identifier]', 'comment[label]', 'comment[proteomics data acquisition method]',
   'comment[instrument]', 'comment[cleavage agent details]', 'comment[modification parameters]',
   'comment[precursor mass tolerance]', 'comment[fragment mass tolerance]',
